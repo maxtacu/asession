@@ -1,0 +1,300 @@
+package session
+
+// Codex keeps its sessions differently from claude and pi:
+//
+//   - transcripts are <root>/YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl, with
+//     the working directory in the first record instead of a project folder
+//     (older ones are zstd-compressed *.jsonl.zst; those are not listed);
+//   - a SQLite database indexes them, so asession never moves or writes them
+//     itself: trash, restore, delete and rename go through codex;
+//   - names live in <home>/session_index.jsonl (the latest entry per id wins)
+//     and in the database, both written by the app server's thread/name/set.
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// codexBin is the codex executable (tests point it at a fake).
+var codexBin = "codex"
+
+// codexServerTimeout bounds one app-server conversation, in case codex hangs.
+var codexServerTimeout = 60 * time.Second
+
+func isCodexTranscript(name string) bool {
+	return strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, ".jsonl") && !strings.HasPrefix(name, ".")
+}
+
+// codexSessionID: rollout-<timestamp>-<uuid>.jsonl -> <uuid>.
+func codexSessionID(path string) string {
+	s := stem(path)
+	if len(s) > 36 && uuidRE.MatchString(s[len(s)-36:]) {
+		return s[len(s)-36:]
+	}
+	return s
+}
+
+func codexSession(a *Agent, path string) (Session, bool) {
+	return stat(a, path, a.Slug(Cwd(path)))
+}
+
+var codexLayout = layout{
+	list: func(a *Agent) []Session {
+		var out []Session
+		_ = filepath.WalkDir(a.Root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() && isCodexTranscript(d.Name()) {
+				if s, ok := codexSession(a, p); ok {
+					out = append(out, s)
+				}
+			}
+			return nil
+		})
+		return out
+	},
+	remove: func(a *Agent, path string, purge bool, _ string) error {
+		if purge {
+			return codexCmd("delete", "--force", a.SessionID(path))
+		}
+		return codexCmd("archive", a.SessionID(path))
+	},
+	listTrash: func(a *Agent) []Trashed {
+		entries, _ := os.ReadDir(a.Trash)
+		var out []Trashed
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !isCodexTranscript(e.Name()) {
+				continue
+			}
+			p := filepath.Join(a.Trash, e.Name())
+			if s, ok := codexSession(a, p); ok {
+				out = append(out, Trashed{Target{a, p}, s.ModTime.Format("20060102-150405"), s.Project})
+			}
+		}
+		return out
+	},
+	restore: func(a *Agent, path string) (string, error) {
+		if err := codexCmd("unarchive", a.SessionID(path)); err != nil {
+			return "", err
+		}
+		// codex files it back under the day in its name: rollout-YYYY-MM-DDT...
+		name := filepath.Base(path)
+		if day := strings.TrimPrefix(name, "rollout-"); len(day) >= 10 {
+			if t, err := time.Parse("2006-01-02", day[:10]); err == nil {
+				return filepath.Join(a.Root, t.Format("2006"), t.Format("01"), t.Format("02"), name), nil
+			}
+		}
+		return a.Root, nil
+	},
+}
+
+// codexNames reads the latest name for each thread. An empty name clears it.
+func codexNames(a *Agent, onlyID string) (map[string]string, error) {
+	names := make(map[string]string)
+	index := filepath.Join(filepath.Dir(a.Root), "session_index.jsonl")
+	err := eachLine(index, func(line []byte) error {
+		if onlyID != "" && !bytes.Contains(line, []byte(onlyID)) {
+			return nil
+		}
+		var e struct {
+			ID         string `json:"id"`
+			ThreadName string `json:"thread_name"`
+		}
+		if json.Unmarshal(line, &e) == nil && e.ID != "" && (onlyID == "" || e.ID == onlyID) {
+			names[e.ID] = collapse(e.ThreadName)
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return names, nil
+}
+
+// codexSetName renames the session through the app server, which updates the
+// database and appends to session_index.jsonl, exactly as /rename does.
+func codexSetName(a *Agent, path, name string) error {
+	id := a.SessionID(path)
+	s, err := startCodexServer()
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	// thread/name/set only finds threads the server has loaded
+	if _, err := s.call("thread/resume", map[string]any{"threadId": id}); err != nil {
+		return err
+	}
+	_, err = s.call("thread/name/set", map[string]any{"threadId": id, "name": name})
+	return err
+}
+
+// codexEphemeral creates a thread, resumes it in the terminal and deletes it
+// when codex exits. Sessions that appear in the same directory meanwhile
+// (/new, or another codex) are left alone and reported as Unclaimed.
+func codexEphemeral(a *Agent, args []string, start Starter) (Outcome, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return Outcome{}, err
+	}
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real
+	}
+	before := codexIDsIn(a, cwd)
+
+	s, err := startCodexServer()
+	if err != nil {
+		return Outcome{}, err
+	}
+	res, err := s.call("thread/start", map[string]any{"cwd": cwd})
+	s.close()
+	if err != nil {
+		return Outcome{}, err
+	}
+	var started struct {
+		Thread struct{ ID string } `json:"thread"`
+	}
+	if json.Unmarshal(res, &started) != nil || !uuidRE.MatchString(started.Thread.ID) {
+		return Outcome{}, fmt.Errorf("codex thread/start returned no thread id: %s", res)
+	}
+	id := started.Thread.ID
+
+	out := Outcome{Erased: []string{id}}
+	p, startErr := start(append([]string{"codex", "resume", id}, args...))
+	if startErr == nil {
+		out.ExitCode = <-p.Done()
+	}
+	if err := codexCmd("delete", "--force", id); err != nil {
+		out.EraseErrors = append(out.EraseErrors, err)
+	}
+	if startErr != nil {
+		return out, startErr
+	}
+	for _, other := range codexIDsIn(a, cwd) {
+		if other != id && !slices.Contains(before, other) {
+			out.Unclaimed = append(out.Unclaimed, other)
+		}
+	}
+	slices.Sort(out.Unclaimed)
+	if out.ExitCode == 0 && len(out.EraseErrors) > 0 {
+		out.ExitCode = 1
+	}
+	return out, nil
+}
+
+func codexIDsIn(a *Agent, cwd string) []string {
+	var ids []string
+	for _, s := range a.layout.list(a) {
+		if Cwd(s.Path) == cwd {
+			ids = append(ids, a.SessionID(s.Path))
+		}
+	}
+	return ids
+}
+
+// codexCmd runs `codex args...`, turning a failure into an error with codex's message.
+func codexCmd(args ...string) error {
+	out, err := exec.Command(codexBin, args...).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
+		return fmt.Errorf("codex is not installed (not found on PATH)")
+	}
+	msg := strings.TrimSpace(string(out))
+	if i := strings.LastIndex(msg, "\n"); i >= 0 {
+		msg = msg[i+1:]
+	}
+	return fmt.Errorf("codex %s: %s", strings.Join(args, " "), strings.TrimPrefix(msg, "Error: "))
+}
+
+// codexServer is one conversation with `codex app-server` (JSON-RPC, one
+// message per line on stdin/stdout).
+type codexServer struct {
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	out   *bufio.Reader
+	next  int
+	timer *time.Timer
+}
+
+func startCodexServer() (*codexServer, error) {
+	cmd := exec.Command(codexBin, "app-server")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
+			return nil, fmt.Errorf("codex is not installed (not found on PATH)")
+		}
+		return nil, fmt.Errorf("cannot start codex app-server: %v", err)
+	}
+	s := &codexServer{cmd: cmd, in: in, out: bufio.NewReader(stdout)}
+	s.timer = time.AfterFunc(codexServerTimeout, func() { _ = cmd.Process.Kill() })
+	_, err = s.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "asession", "version": "1"}})
+	if err == nil {
+		err = s.send(map[string]any{"method": "initialized"})
+	}
+	if err != nil {
+		s.close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *codexServer) send(msg any) error {
+	line, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	_, err = s.in.Write(append(line, '\n'))
+	return err
+}
+
+// call sends a request and returns its result, skipping notifications and
+// the server's own requests on the way.
+func (s *codexServer) call(method string, params any) (json.RawMessage, error) {
+	s.next++
+	id := s.next
+	if err := s.send(map[string]any{"method": method, "id": id, "params": params}); err != nil {
+		return nil, fmt.Errorf("codex app-server %s: %v", method, err)
+	}
+	for {
+		line, err := s.out.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("codex app-server %s: no reply (%v)", method, err)
+		}
+		var msg struct {
+			ID     *int            `json:"id"`
+			Method string          `json:"method"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(line, &msg) != nil || msg.Method != "" || msg.ID == nil || *msg.ID != id {
+			continue
+		}
+		if msg.Error != nil {
+			return nil, fmt.Errorf("codex %s: %s", method, msg.Error.Message)
+		}
+		return msg.Result, nil
+	}
+}
+
+func (s *codexServer) close() {
+	_ = s.in.Close()
+	_ = s.cmd.Wait()
+	s.timer.Stop()
+}

@@ -1,0 +1,147 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/maxtacu/asession/internal/session"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   / = search   Esc = back/quit   (* = in use right now)"
+	restoreHelp = "Space = select   Enter = restore   Esc = cancel"
+)
+
+var (
+	accent     = lipgloss.AdaptiveColor{Light: "#0b6bcb", Dark: "#5fafff"}
+	dim        = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#6b6b6b", Dark: "#8a8a8a"})
+	cursorRow  = lipgloss.NewStyle().Bold(true).Background(lipgloss.AdaptiveColor{Light: "#e4ecf7", Dark: "#2a2f3a"})
+	marker     = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	warn       = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#b35900", Dark: "#ffaf5f"}).Bold(true)
+	frame      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"})
+	previewBox = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderLeft(true).
+			BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"}).PaddingLeft(1)
+)
+
+// inputShown: the search line is visible while searching (always in the restore picker)
+// and the rename line while renaming.
+func (m Model) inputShown() bool { return m.mode == searching || m.mode == renaming }
+
+// dims returns the list width, preview width and the height of both panes.
+func (m Model) dims() (listW, previewW, height int) {
+	innerW, innerH := m.width-2, m.height-2 // inside the frame
+	height = innerH - 2                     // header + footer
+	if m.inputShown() {
+		height--
+	}
+	listW = innerW * 45 / 100
+	previewW = innerW - listW - 2 // preview border + padding
+	return max(listW, 1), max(previewW, 1), max(height, 1)
+}
+
+func (m Model) listHeight() int { _, _, h := m.dims(); return max(h-1, 1) }
+
+// layout fits the preview pane to the window.
+func (m *Model) layout() {
+	_, pw, h := m.dims()
+	m.preview.Width, m.preview.Height = pw, h
+	m.preview.SetContent(lipgloss.NewStyle().Width(pw).Render(m.previewText))
+}
+
+func (m *Model) setPreview(text string) {
+	m.previewText = text
+	m.layout()
+	m.preview.GotoTop()
+}
+
+func (m Model) View() string {
+	if m.width < 10 || m.height < 6 {
+		return ""
+	}
+	listW, previewW, h := m.dims()
+	innerW := m.width - 2
+
+	var lines []string
+	help := browseHelp
+	if m.cfg.Restore {
+		help = restoreHelp
+	}
+	lines = append(lines, dim.Render(ansi.Truncate(help, innerW, "…")))
+	if m.inputShown() {
+		in := m.search
+		if m.mode == renaming {
+			in = m.rename
+		}
+		in.Width = max(innerW-lipgloss.Width(in.Prompt)-1, 1)
+		lines = append(lines, in.View())
+	}
+
+	m.preview.Width, m.preview.Height = previewW, h
+	list := m.renderList(listW, m.listHeight())
+	if h > 1 {
+		header := session.RowHeader
+		if m.cfg.Restore {
+			header = session.TrashRowHeader
+		}
+		list = dim.Render(ansi.Truncate("   "+header, listW, "…")) + "\n" + list
+	}
+	body := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(listW).Height(h).Render(list),
+		previewBox.Height(h).Render(m.preview.View()),
+	)
+	lines = append(lines, body, m.renderFooter(innerW))
+	return frame.Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) renderList(width, height int) string {
+	// keep the cursor on screen
+	offset := m.offset
+	if m.cursor < offset {
+		offset = m.cursor
+	}
+	if m.cursor >= offset+height {
+		offset = m.cursor - height + 1
+	}
+	if len(m.visible) == 0 {
+		return dim.Render(ansi.Truncate("  no matches", width, "…"))
+	}
+	var rows []string
+	for i := offset; i < len(m.visible) && i < offset+height; i++ {
+		it := m.items[m.visible[i]]
+		cur, sel := " ", " "
+		if i == m.cursor {
+			cur = marker.Render("▌")
+		}
+		if m.selected[it.Path] {
+			sel = marker.Render("●")
+		}
+		label := ansi.Truncate(it.Label, width-3, "…")
+		if i == m.cursor {
+			label = cursorRow.Width(width - 3).Render(label)
+		}
+		rows = append(rows, cur+sel+" "+label)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (m Model) renderFooter(width int) string {
+	count := fmt.Sprintf("%d/%d", len(m.visible), len(m.items))
+	if n := len(m.selected); n > 0 {
+		count = fmt.Sprintf("%d selected  %s", n, count)
+	}
+	msg := m.footer
+	style := lipgloss.NewStyle()
+	switch m.mode {
+	case renaming:
+		msg = "Enter = save   Esc = cancel"
+	case confirming:
+		style = warn
+	}
+	room := max(width-lipgloss.Width(count)-2, 0)
+	msg = ansi.Truncate(msg, room, "…")
+	gap := strings.Repeat(" ", max(width-lipgloss.Width(msg)-lipgloss.Width(count), 1))
+	return style.Render(msg) + gap + dim.Render(count)
+}

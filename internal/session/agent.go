@@ -1,0 +1,292 @@
+// Package session finds, describes, renames, trashes and restores the JSONL
+// transcripts that Claude Code, pi and Codex keep for every conversation.
+package session
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Agent describes where one coding agent keeps its transcripts, how to read
+// them, and how to rename, resume, trash and restore its sessions.
+type Agent struct {
+	Name  string
+	Root  string // where its sessions live (layout: see layout)
+	Trash string // where trashed (or archived) sessions go
+	Slug  func(cwd string) string
+
+	promptMarkers []string // a line must contain one of these to be a user prompt
+	prompt        func(obj map[string]any) any
+	titleMarkers  []string // ... or one of these to be a name record
+	title         func(obj map[string]any) (kind, text string, ok bool)
+	// indexedNames reads external custom names, restricted to one ID when supplied.
+	indexedNames func(a *Agent, onlyID string) (map[string]string, error)
+
+	sessionID func(path string) string                // full session id, parsed from the file name
+	setName   func(a *Agent, path, name string) error // what SetName does
+	resume    func(id, path string) []string          // argv that reopens a session (path may be "")
+	ephemeral func(a *Agent, args []string, start Starter) (Outcome, error)
+	layout    layout
+}
+
+// SessionID is the full session id, parsed from the transcript's file name.
+func (a *Agent) SessionID(path string) string { return a.sessionID(path) }
+
+// ResumeCommand is the argv that reopens the session in its agent.
+func (a *Agent) ResumeCommand(path string) []string { return a.resume(a.SessionID(path), path) }
+
+// ResumeByID is the argv that reopens a session known only by its id.
+func (a *Agent) ResumeByID(id string) []string { return a.resume(id, "") }
+
+// SetName names the session the way the agent itself does, so the agent
+// shows the new name too.
+func (a *Agent) SetName(path, name string) error { return a.setName(a, path, name) }
+
+// RunEphemeral runs a session of this agent that leaves nothing behind.
+// start runs an argv that shares the terminal (the caller owns signals).
+func (a *Agent) RunEphemeral(args []string, start Starter) (Outcome, error) {
+	return a.ephemeral(a, args, start)
+}
+
+// ClaudeDir is Claude Code's config directory, honouring CLAUDE_CONFIG_DIR.
+var ClaudeDir = configDir("CLAUDE_CONFIG_DIR", ".claude")
+
+// CodexDir is Codex's home directory, honouring CODEX_HOME.
+var CodexDir = configDir("CODEX_HOME", ".codex")
+
+// Agents lists every supported agent, in display order.
+var Agents = []*Agent{
+	{
+		Name:          "claude",
+		Root:          filepath.Join(ClaudeDir, "projects"),
+		Trash:         filepath.Join(ClaudeDir, "deleted-sessions"),
+		Slug:          ClaudeSlug,
+		promptMarkers: []string{`"type":"user"`, `"type": "user"`},
+		prompt: func(obj map[string]any) any {
+			if obj["type"] == "user" {
+				return asMap(obj["message"])["content"]
+			}
+			return nil
+		},
+		titleMarkers: claudeTitleMarkers,
+		title:        claudeTitleOf,
+		sessionID:    stem, // <uuid>.jsonl
+		setName:      appendNameRecords(claudeNameRecords),
+		resume: func(id, _ string) []string {
+			return []string{"claude", "--resume", id}
+		},
+		ephemeral: claudeEphemeral,
+		layout:    folderLayout,
+	},
+	{
+		Name:          "pi",
+		Root:          filepath.Join(home(), ".pi", "agent", "sessions"),
+		Trash:         filepath.Join(home(), ".pi", "agent", "deleted-sessions"),
+		Slug:          PiSlug,
+		promptMarkers: []string{`"role":"user"`, `"role": "user"`},
+		prompt: func(obj map[string]any) any {
+			msg := asMap(obj["message"])
+			if obj["type"] == "message" && msg["role"] == "user" {
+				return msg["content"]
+			}
+			return nil
+		},
+		titleMarkers: []string{`"session_info"`},
+		// /name appends a session_info entry; the latest wins and an empty name clears it
+		title: func(obj map[string]any) (string, string, bool) {
+			if obj["type"] == "session_info" {
+				return "custom", asString(obj["name"]), true
+			}
+			return "", "", false
+		},
+		sessionID: piSessionID,
+		setName:   appendNameRecords(piNameRecords),
+		resume: func(id, path string) []string {
+			if path == "" {
+				path = id // pi also takes an id
+			}
+			return []string{"pi", "--session", path}
+		},
+		// pi supports this natively: nothing is ever written
+		ephemeral: func(_ *Agent, args []string, start Starter) (Outcome, error) {
+			return runToEnd(start, append([]string{"pi", "--no-session"}, args...))
+		},
+		layout: folderLayout,
+	},
+	{
+		Name:  "codex",
+		Root:  filepath.Join(CodexDir, "sessions"),
+		Trash: filepath.Join(CodexDir, "archived_sessions"),
+		Slug:  ClaudeSlug, // Codex has no project folders; this labels the session's cwd
+		// prompts as the TUI shows them; the model-facing user messages also carry injected AGENTS.md text
+		promptMarkers: []string{`"UserMessage"`},
+		prompt: func(obj map[string]any) any {
+			p := asMap(obj["payload"])
+			item := asMap(p["item"])
+			if obj["type"] == "event_msg" && p["type"] == "item_completed" && item["type"] == "UserMessage" {
+				return item["content"]
+			}
+			return nil
+		},
+		indexedNames: codexNames,
+		sessionID:    codexSessionID,
+		setName:      codexSetName,
+		resume: func(id, _ string) []string {
+			return []string{"codex", "resume", id}
+		},
+		ephemeral: codexEphemeral,
+		layout:    codexLayout,
+	},
+}
+
+// Lookup returns the agent with the given name, or nil.
+func Lookup(name string) *Agent {
+	for _, a := range Agents {
+		if a.Name == name {
+			return a
+		}
+	}
+	return nil
+}
+
+func stem(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// piSessionID: <timestamp>_<uuid>.jsonl -> <uuid>.
+func piSessionID(path string) string {
+	id := stem(path)
+	if i := strings.LastIndex(id, "_"); i >= 0 {
+		id = id[i+1:]
+	}
+	return id
+}
+
+// appendNameRecords is SetName for agents that name a session by appending
+// records to its transcript: compact JSON, no HTML escaping, one write, and a
+// newline first if the file lacks a trailing one.
+func appendNameRecords(build func(path, name string) ([]any, error)) func(*Agent, string, string) error {
+	return func(_ *Agent, path, name string) error {
+		records, err := build(path, name)
+		if err != nil {
+			return err
+		}
+		return appendRecords(path, records)
+	}
+}
+
+var claudeTitleMarkers = []string{`"custom-title"`, `"ai-title"`}
+
+func claudeTitleOf(obj map[string]any) (string, string, bool) {
+	switch obj["type"] {
+	case "custom-title":
+		return "custom", asString(obj["customTitle"]), true
+	case "ai-title":
+		return "ai", asString(obj["aiTitle"]), true
+	}
+	return "", "", false
+}
+
+type claudeTitle struct {
+	Type        string `json:"type"`
+	CustomTitle string `json:"customTitle"`
+	SessionID   string `json:"sessionId"`
+}
+
+type claudeAgentName struct {
+	Type      string `json:"type"`
+	AgentName string `json:"agentName"`
+	SessionID string `json:"sessionId"`
+}
+
+func claudeNameRecords(path, name string) ([]any, error) {
+	sid := stem(path)
+	return []any{
+		claudeTitle{"custom-title", name, sid},
+		claudeAgentName{"agent-name", name, sid},
+	}, nil
+}
+
+type piSessionInfo struct {
+	Type      string  `json:"type"`
+	ID        string  `json:"id"`
+	ParentID  *string `json:"parentId"`
+	Timestamp string  `json:"timestamp"`
+	Name      string  `json:"name"`
+}
+
+func piNameRecords(path, name string) ([]any, error) {
+	// pi entries form a tree: hang the new one off the last entry
+	var parent *string
+	err := eachLine(path, func(line []byte) error {
+		var obj map[string]any
+		if json.Unmarshal(line, &obj) == nil {
+			if id := asString(obj["id"]); id != "" {
+				parent = &id
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	id := make([]byte, 4)
+	_, _ = rand.Read(id)
+	return []any{piSessionInfo{
+		Type:      "session_info",
+		ID:        hex.EncodeToString(id),
+		ParentID:  parent,
+		Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		Name:      name,
+	}}, nil
+}
+
+// ClaudeSlug: /home/jane.doe/x -> -home-jane-doe-x (every non-alphanumeric -> dash).
+func ClaudeSlug(cwd string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return '-'
+	}, cwd)
+}
+
+// PiSlug: /home/jane.doe/x -> --home-jane.doe-x-- (only separators -> dash).
+func PiSlug(cwd string) string {
+	inner := strings.TrimLeft(cwd, `/\`)
+	inner = strings.NewReplacer("/", "-", `\`, "-", ":", "-").Replace(inner)
+	return "--" + inner + "--"
+}
+
+func home() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// configDir is $env, with a leading ~ expanded, or ~/fallback.
+func configDir(env, fallback string) string {
+	dir := os.Getenv(env)
+	if dir == "" {
+		return filepath.Join(home(), fallback)
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		dir = filepath.Join(home(), dir[1:])
+	}
+	return dir
+}
+
+func asMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}
