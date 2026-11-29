@@ -3,626 +3,297 @@ package session
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
-// These tests go through Ephemeral.Run only. A fake process stands in for the
-// claude binary: while "running" it writes into a temp Claude home what the
-// real Claude would, then exits, deleting its sessions/<pid>.json like Claude.
-// The test drives Run's checks itself (fixture.poll), so nothing depends on timing.
+// The rules every agent's ephemeral run shares, tested once per agent with
+// fake mechanics: an in-memory set of sessions in place of the disk. Each
+// agent's real mechanics are tested in claude_test.go and codex_test.go.
 
-type fakeProcess struct {
-	pid  int
-	done chan int
+// fakeAgent stands in for an agent's mechanics. Its sessions are what's on
+// "disk"; the fake process's script changes them while it "runs".
+type fakeAgent struct {
+	sessions  map[string]bool
+	current   string            // the id the process is on, for agents that can tell
+	names     map[string]string // names the user gave
+	failErase map[string]bool
+	listErr   error
+	erased    []string // what erase was asked to remove
+	starts    int
+	next      int
 }
 
-func (p *fakeProcess) Pid() int         { return p.pid }
-func (p *fakeProcess) Done() <-chan int { return p.done }
-
-type fixture struct {
-	t     *testing.T
-	pid   int // of the fake claude
-	home  ClaudeHome
-	ticks chan time.Time
-	calls int
+// shape is one agent's real configuration: its guard and optional steps.
+type shape struct {
+	agent              string
+	noSave             bool
+	reopen             map[string]bool
+	follows, keepsName bool
 }
 
-func newFixture(t *testing.T) *fixture {
-	return newFixtureAt(t, t.TempDir())
+var shapes = []shape{
+	{agent: "claude", reopen: claudeResumeFlags, follows: true, keepsName: true},
+	{agent: "codex", reopen: codexResumeFlags},
+	{agent: "pi", noSave: true},
 }
 
-func newFixtureAt(t *testing.T, dir string) *fixture {
-	return &fixture{t: t, pid: 4242, home: ClaudeHome{Dir: dir}, ticks: make(chan time.Time)}
+func (f *fakeAgent) cleanup(s shape) cleanup {
+	c := cleanup{
+		agent:  s.agent,
+		noSave: s.noSave,
+		reopen: s.reopen,
+		start: func(args []string) (string, []string, error) {
+			f.next++
+			sid := fmt.Sprintf("new-%d", f.next)
+			return sid, append([]string{s.agent, sid}, args...), nil
+		},
+		sessions: func() (map[string]bool, error) {
+			if f.listErr != nil {
+				return nil, f.listErr
+			}
+			return clone(f.sessions), nil
+		},
+		nearby: func(map[string]bool) []string {
+			var ids []string
+			for id := range f.sessions {
+				ids = append(ids, id)
+			}
+			return ids
+		},
+		erase: func(ids []string) (map[string]bool, []error) {
+			f.erased = append(f.erased, ids...)
+			failed := map[string]bool{}
+			var errs []error
+			for _, id := range ids {
+				if f.failErase[id] {
+					failed[id] = true
+					errs = append(errs, fmt.Errorf("session %s: busy", id))
+				} else {
+					delete(f.sessions, id)
+				}
+			}
+			return failed, errs
+		},
+	}
+	if s.follows {
+		c.current = func(int) string { return f.current }
+	}
+	if s.keepsName {
+		c.renamed = func(sid string) (string, error) { return f.names[sid], nil }
+	}
+	return c
 }
 
-// poll returns once Run has looked at the disk after everything written so far:
-// the first tick is taken only while Run waits, so the check after it sees our
-// writes, and the second tick is taken only once that check has finished.
-// (A third check starts right after; it may overlap whatever the script writes next.)
-func (f *fixture) poll() {
-	f.ticks <- time.Time{}
-	f.ticks <- time.Time{}
-}
-
-// run starts an ephemeral session whose fake claude runs script with the
-// session id it was given, then exits with code.
-func (f *fixture) run(args []string, code int, script func(sid string)) Outcome {
-	f.t.Helper()
-	out, err := f.ephemeral(code, script).Run(args)
-	if err != nil {
-		f.t.Fatal(err)
+func clone(m map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range m {
+		out[k] = v
 	}
 	return out
 }
 
-func (f *fixture) ephemeral(code int, script func(sid string)) Ephemeral {
-	return Ephemeral{Home: f.home, Ticks: f.ticks, Launch: func(sid string, _ []string) (Process, error) {
-		f.calls++
-		p := &fakeProcess{pid: f.pid, done: make(chan int, 1)}
-		go func() {
-			script(sid)
-			os.Remove(f.path("sessions", fmt.Sprintf("%d.json", f.pid))) // Claude removes it on exit
-			p.done <- code
-		}()
-		return p, nil
-	}}
+func newFakeAgent(existing ...string) *fakeAgent {
+	f := &fakeAgent{sessions: map[string]bool{}, names: map[string]string{}, failErase: map[string]bool{}}
+	for _, id := range existing {
+		f.sessions[id] = true
+	}
+	return f
 }
 
-func (f *fixture) path(parts ...string) string {
-	return filepath.Join(append([]string{f.home.Dir}, parts...)...)
-}
-
-// write reports failures with Error, not Fatal: scripts run on the fake
-// process's goroutine, and stopping that goroutine would leave Run waiting forever.
-func (f *fixture) write(content string, parts ...string) string {
-	f.t.Helper()
-	p := f.path(parts...)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		f.t.Error(err)
-	} else if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		f.t.Error(err)
-	}
-	return p
-}
-
-func (f *fixture) appendTo(content string, parts ...string) {
-	f.t.Helper()
-	old, _ := os.ReadFile(f.path(parts...))
-	f.write(string(old)+content, parts...)
-}
-
-// session writes everything Claude keeps for a session id: a transcript, its
-// per-session folders and a prompt-history line.
-func (f *fixture) session(project, sid string, lines ...string) {
-	f.write(strings.Join(append([]string{`{"type":"user","message":{"content":"hi"}}`}, lines...), "\n")+"\n",
-		"projects", project, sid+".jsonl")
-	f.write("x", "projects", project, sid, "subagents", "a.jsonl")
-	f.write("x", "file-history", sid, "f")
-	f.write("x", "session-env", sid, "f")
-	f.write("x", "todos", sid+"-agent.json")
-	f.appendTo(historyLine(sid), "history.jsonl")
-}
-
-func historyLine(sid string) string {
-	return `{"display":"hi","project":"/p","sessionId":"` + sid + `"}` + "\n"
-}
-
-// current records sid as the process's current session, as Claude does on start and on /clear.
-func (f *fixture) current(sid string) {
-	f.write(fmt.Sprintf(`{"pid":%d,"sessionId":"%s"}`, f.pid, sid), "sessions", fmt.Sprintf("%d.json", f.pid))
-}
-
-func (f *fixture) exists(parts ...string) bool {
-	_, err := os.Stat(f.path(parts...))
-	return err == nil
-}
-
-// intact fails unless everything session() wrote for sid is still there.
-func (f *fixture) intact(project, sid string) {
-	f.t.Helper()
-	for _, p := range [][]string{
-		{"projects", project, sid + ".jsonl"},
-		{"projects", project, sid},
-		{"file-history", sid},
-		{"session-env", sid},
-		{"todos", sid + "-agent.json"},
-	} {
-		if !f.exists(p...) {
-			f.t.Errorf("%s was erased", filepath.Join(p...))
-		}
-	}
-	if hist, _ := os.ReadFile(f.path("history.jsonl")); !strings.Contains(string(hist), historyLine(sid)) {
-		f.t.Errorf("history line of %s was erased", sid)
-	}
-}
-
-// gone fails unless everything session() wrote for sid has been erased.
-func (f *fixture) gone(project, sid string) {
-	f.t.Helper()
-	for _, p := range [][]string{
-		{"projects", project, sid + ".jsonl"},
-		{"projects", project, sid},
-		{"file-history", sid},
-		{"session-env", sid},
-		{"todos", sid + "-agent.json"},
-	} {
-		if f.exists(p...) {
-			f.t.Errorf("%s survived", filepath.Join(p...))
-		}
-	}
-	if hist, _ := os.ReadFile(f.path("history.jsonl")); strings.Contains(string(hist), sid) {
-		f.t.Errorf("history line of %s survived", sid)
-	}
-}
-
-func erased(out Outcome, sid string) bool {
-	for _, id := range out.Erased {
-		if id == sid {
-			return true
-		}
-	}
-	return false
-}
-
-const (
-	old    = "aaaaaaaa-1111-4222-8333-444455556666" // a session from before the launch
-	second = "bbbbbbbb-1111-4222-8333-444455556666"
-	third  = "cccccccc-1111-4222-8333-444455556666"
-)
-
-func TestEphemeralErasesEverythingItCreated(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-new-proj", id)
-		f.appendTo(historyLine(old), "history.jsonl") // another session's line after ours
-	})
-
-	if out.ExitCode != 0 || len(out.Kept) != 0 || len(out.Erased) != 1 || out.Erased[0] != sid || len(out.EraseErrors) != 0 {
-		t.Fatalf("outcome = %+v", out)
-	}
-	f.gone("-new-proj", sid)
-	if f.exists("projects", "-new-proj") {
-		t.Error("the project folder the session created and left empty survived")
-	}
-	f.intact("-old-proj", old)
-	if hist, _ := os.ReadFile(f.path("history.jsonl")); string(hist) != historyLine(old)+historyLine(old) {
-		t.Errorf("history = %q", hist)
-	}
-}
-
-func TestEphemeralFollowsClear(t *testing.T) {
-	f := newFixture(t)
-	f.write("x", "projects", "-p", "unrelated.txt") // keeps the project folder alive
-
-	var first string
-	out := f.run(nil, 0, func(id string) {
-		first = id
-		f.current(id)
-		f.session("-p", id)
-		f.poll()
-		f.current(second) // /clear
-		f.session("-p", second)
-		f.poll()
-		f.current(third) // /clear again
-		f.session("-p", third)
-		f.poll()
-	})
-
-	if len(out.Erased) != 3 || !erased(out, first) || !erased(out, second) || !erased(out, third) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	f.gone("-p", first)
-	f.gone("-p", second)
-	f.gone("-p", third)
-	if !f.exists("projects", "-p", "unrelated.txt") {
-		t.Error("a project folder that still holds files must stay")
-	}
-}
-
-func TestEphemeralKeepsRenamedSession(t *testing.T) {
-	f := newFixture(t)
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id, `{"type":"custom-title","customTitle":"keep me","sessionId":"`+id+`"}`)
-	})
-	if len(out.Erased) != 0 || len(out.Kept) != 1 || out.Kept[0] != (KeptSession{sid, "keep me"}) {
-		t.Fatalf("outcome = %+v", out)
-	}
-	f.intact("-p", sid)
-}
-
-func TestEphemeralNeverErasesAResumedSession(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	out := f.run(nil, 0, func(string) {
-		f.current(old) // /resume of an old session from inside the ephemeral one
-		f.appendTo(`{"type":"user","message":{"content":"more"}}`+"\n", "projects", "-old-proj", old+".jsonl")
-		f.poll()
-	})
-	if erased(out, old) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	f.intact("-old-proj", old)
-}
-
-func TestEphemeralNeverErasesASessionCreatedElsewhereMeanwhile(t *testing.T) {
-	f := newFixture(t)
-	out := f.run(nil, 0, func(id string) {
-		f.current(id)
-		f.poll()
-		f.session("-other", second) // a plain claude in another terminal starts a session
-		f.poll()
-		f.current(second) // ...and it is /resume-d from inside the ephemeral one
-		f.poll()
-	})
-	if erased(out, second) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	f.intact("-other", second)
-}
-
-func TestEphemeralConfigDirWithGlobCharacters(t *testing.T) {
-	f := newFixtureAt(t, filepath.Join(t.TempDir(), "[work] *?", ".claude"))
-	f.session("-old-proj", old)
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id)
-		f.poll()
-		f.current(old)
-		f.poll()
-	})
-	if erased(out, old) || !erased(out, sid) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	f.intact("-old-proj", old)
-	f.gone("-p", sid)
-}
-
-func TestEphemeralIgnoresGarbageInTheRegistry(t *testing.T) {
-	for _, registry := range []string{`{"sessionId":"*"}`, `not json`, `{"sessionId":"../x"}`} {
-		f := newFixture(t)
-		f.session("-old-proj", old)
-		out := f.run(nil, 0, func(string) {
-			f.write(registry, "sessions", fmt.Sprintf("%d.json", f.pid))
-			f.poll()
-		})
-		if len(out.Erased) != 1 || erased(out, old) {
-			t.Errorf("registry %q: outcome = %+v", registry, out)
-		}
-		f.intact("-old-proj", old)
-	}
-}
-
-func TestEphemeralRefusesResumeFlags(t *testing.T) {
-	for _, bad := range []string{"-r", "--resume=x", "-c", "--continue", "--session-id", "--fork-session"} {
-		f := newFixture(t)
-		e := Ephemeral{Home: f.home, Launch: func(string, []string) (Process, error) {
-			f.calls++
-			return nil, errors.New("unreachable")
-		}}
-		_, err := e.Run([]string{"--model", "opus", bad})
-		if err == nil || !strings.Contains(err.Error(), bad) || f.calls != 0 {
-			t.Errorf("%s: err = %v, launches = %d", bad, err, f.calls)
-		}
-	}
-}
-
-func TestEphemeralPassesArgsAndExitCode(t *testing.T) {
-	for _, code := range []int{0, 3, 143} { // 143 = killed by SIGTERM
-		f := newFixture(t)
-		var gotID string
-		var gotArgs []string
-		e := Ephemeral{Home: f.home, Ticks: f.ticks, Launch: func(sid string, args []string) (Process, error) {
-			gotID, gotArgs = sid, args
-			p := &fakeProcess{pid: 4242, done: make(chan int, 1)}
-			p.done <- code
-			return p, nil
-		}}
-		out, err := e.Run([]string{"--model", "opus"})
-		if err != nil || out.ExitCode != code {
-			t.Fatalf("code %d: out = %+v, err = %v", code, out, err)
-		}
-		if !uuidRE.MatchString(gotID) || strings.Join(gotArgs, " ") != "--model opus" {
-			t.Fatalf("launched with %q %q", gotID, gotArgs)
-		}
-	}
-}
-
-func TestEphemeralLaunchFailureErasesNothing(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	e := Ephemeral{Home: f.home, Launch: func(string, []string) (Process, error) {
-		return nil, errors.New("claude is not installed (not found on PATH)")
-	}}
-	if _, err := e.Run(nil); err == nil || !strings.Contains(err.Error(), "not installed") {
-		t.Fatalf("err = %v", err)
-	}
-	f.intact("-old-proj", old)
-}
-
-func TestEphemeralHistoryKeepsOtherSessionsLines(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id)
-		// another session's prompt that merely mentions our id
-		f.appendTo(`{"display":"what is `+id+`?","project":"/q","sessionId":"`+old+`"}`+"\n", "history.jsonl")
-	})
-	hist, _ := os.ReadFile(f.path("history.jsonl"))
-	want := historyLine(old) +
-		`{"display":"what is ` + sid + `?","project":"/q","sessionId":"` + old + `"}` + "\n"
-	if string(hist) != want || len(out.EraseErrors) != 0 {
-		t.Fatalf("history =\n%s\nwant\n%s\nerrors: %v", hist, want, out.EraseErrors)
-	}
-}
-
-func TestEphemeralHistoryNeverMergesAHalfWrittenLine(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	out := f.run(nil, 0, func(id string) {
-		f.current(id)
-		f.session("-p", id)
-		f.appendTo(`{"display":"half`, "history.jsonl") // another claude, stuck mid-append
-	})
-	hist, _ := os.ReadFile(f.path("history.jsonl"))
-	if string(hist) != historyLine(old) {
-		t.Fatalf("history = %q", hist)
-	}
-	if len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), "was lost") {
-		t.Fatalf("errors = %v", out.EraseErrors)
-	}
-}
-
-func TestEphemeralLeavesASymlinkedHistoryAlone(t *testing.T) {
-	f := newFixture(t)
-	real := filepath.Join(t.TempDir(), "history.jsonl")
-	var sid string
-	f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		if err := os.WriteFile(real, []byte(historyLine(id)), 0o644); err != nil {
-			t.Error(err)
-		}
-		if err := os.Symlink(real, f.path("history.jsonl")); err != nil {
-			t.Error(err)
-		}
-	})
-	if st, err := os.Lstat(f.path("history.jsonl")); err != nil || st.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the symlink was replaced")
-	}
-	if data, _ := os.ReadFile(real); string(data) != historyLine(sid) {
-		t.Fatalf("symlink target = %q", data)
-	}
-}
-
-// skipIfRoot: root ignores permissions. Call it on the test goroutine, before f.run.
-func skipIfRoot(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores file permissions")
-	}
-}
-
-// chmod changes a mode until the test ends. Safe inside scripts (no Fatal).
-func chmod(t *testing.T, path string, mode os.FileMode) {
+// run runs an ephemeral session whose fake process runs script with the argv
+// it was given (the fresh session id is argv[1]) and exits with code.
+func (f *fakeAgent) run(t *testing.T, s shape, args []string, code int, script func(argv []string)) (Outcome, error) {
 	t.Helper()
-	if err := os.Chmod(path, mode); err != nil {
-		t.Error(err)
-		return
-	}
-	t.Cleanup(func() { os.Chmod(path, 0o700) })
+	return f.cleanup(s).run(args, func(argv []string) (Process, error) {
+		f.starts++
+		if script != nil {
+			script(argv)
+		}
+		return doneProcess(code), nil
+	}, nil)
 }
 
-func TestEphemeralReportsWhatItCouldNotErase(t *testing.T) {
-	skipIfRoot(t)
-	f := newFixture(t)
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id)
-		f.write("x", "session-env", id, "locked", "f")
-		chmod(t, f.path("session-env", id, "locked"), 0o500)
+// session is what the fake process does on start: its fresh session appears,
+// and is the current one.
+func (f *fakeAgent) session(argv []string) {
+	f.sessions[argv[1]] = true
+	f.current = argv[1]
+}
+
+func eachShape(t *testing.T, test func(t *testing.T, s shape)) {
+	for _, s := range shapes {
+		t.Run(s.agent, func(t *testing.T) { test(t, s) })
+	}
+}
+
+func eachErasingShape(t *testing.T, test func(t *testing.T, s shape)) {
+	eachShape(t, func(t *testing.T, s shape) {
+		if s.noSave {
+			t.Skip("native no-save: nothing to erase")
+		}
+		test(t, s)
 	})
-	if !erased(out, sid) || len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), sid) ||
-		!strings.Contains(out.EraseErrors[0].Error(), "locked") {
-		t.Fatalf("erase errors = %v", out.EraseErrors)
-	}
-	if f.exists("projects", "-p", sid+".jsonl") || f.exists("file-history", sid) {
-		t.Error("one failure must not stop the rest of the erase")
-	}
 }
 
-func TestEphemeralReportsAHistoryItCouldNotRewrite(t *testing.T) {
-	skipIfRoot(t)
-	f := newFixture(t)
-	out := f.run(nil, 0, func(id string) {
-		f.current(id)
-		f.session("-p", id)
-		chmod(t, f.home.Dir, 0o500) // no room for the rewritten history file
-	})
-	if len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), "prompt history") {
-		t.Fatalf("erase errors = %v", out.EraseErrors)
-	}
-}
-
-func TestEphemeralNeverErasesASymlinkedTranscript(t *testing.T) {
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	target := f.path("projects", "-old-proj", old+".jsonl")
-	moved := filepath.Join(t.TempDir(), "kept.jsonl")
-	if err := os.Rename(target, moved); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(moved, target); err != nil {
-		t.Fatal(err)
-	}
-	out := f.run(nil, 0, func(string) {
-		f.current(old) // /resume of the old, symlinked session
-		f.poll()
-	})
-	if erased(out, old) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	f.intact("-old-proj", old)
-}
-
-func TestEphemeralWorksInASymlinkedProjectFolder(t *testing.T) {
-	f := newFixture(t)
-	real := t.TempDir()
-	if err := os.MkdirAll(f.path("projects"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(real, f.path("projects", "-linked")); err != nil {
-		t.Fatal(err)
-	}
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-linked", id)
-	})
-	if !erased(out, sid) || len(out.EraseErrors) != 0 {
-		t.Fatalf("outcome = %+v", out)
-	}
-	f.gone("-linked", sid)
-	if st, err := os.Lstat(f.path("projects", "-linked")); err != nil || st.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the symlinked project folder was removed")
-	}
-}
-
-func TestEphemeralKeepsARenamedSessionItCannotRead(t *testing.T) {
-	skipIfRoot(t)
-	f := newFixture(t)
-	var sid string
-	out := f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id, `{"type":"custom-title","customTitle":"keep me","sessionId":"`+id+`"}`)
-		chmod(t, f.path("projects", "-p", id+".jsonl"), 0)
-	})
-	if erased(out, sid) || len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), "kept") {
-		t.Fatalf("outcome = %+v", out)
-	}
-	f.intact("-p", sid)
-}
-
-func TestEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
-	skipIfRoot(t)
-	f := newFixture(t)
-	f.session("-old-proj", old)
-	chmod(t, f.path("projects", "-old-proj"), 0o300) // can enter, can't list
-	_, err := f.ephemeral(0, func(string) {}).Run(nil)
-	if err == nil || f.calls != 0 {
-		t.Fatalf("err = %v, launches = %d", err, f.calls)
-	}
-}
-
-func TestEphemeralLeavesOtherFoldersInAProjectAlone(t *testing.T) {
-	f := newFixture(t)
-	f.write("x", "projects", "-p", "notes.txt")
-	if err := os.MkdirAll(f.path("projects", "-p", "memory"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var sid string
-	f.run(nil, 0, func(id string) {
-		sid = id
-		f.current(id)
-		f.session("-p", id)
-	})
-	f.gone("-p", sid)
-	if !f.exists("projects", "-p", "memory") {
-		t.Fatal("an empty memory/ folder was removed")
-	}
-}
-
-func TestEphemeralReportsSessionsItCouldNotAttribute(t *testing.T) {
-	f := newFixture(t)
-	var first string
-	out := f.run(nil, 0, func(id string) {
-		first = id
-		f.current(id)
-		f.session("-p", id)
-		f.poll()
-		// two /clears within one check: the first is never seen as current,
-		// so all that's left of it is its transcript
-		f.session("-p", second)
-		f.current(third)
-		f.session("-p", third)
-		f.poll()
-	})
-	if !erased(out, first) || !erased(out, third) || erased(out, second) {
-		t.Fatalf("erased = %v", out.Erased)
-	}
-	if len(out.Unclaimed) != 1 || out.Unclaimed[0] != second {
-		t.Fatalf("unclaimed = %v", out.Unclaimed)
-	}
-	f.intact("-p", second)
-}
-
-func TestEphemeralRunsEndingTogetherBothCleanHistory(t *testing.T) {
-	for i := 0; i < 20; i++ {
-		dir := t.TempDir()
-		a, b := newFixtureAt(t, dir), newFixtureAt(t, dir)
-		b.pid = 4343
-		var setup sync.Mutex // the fixtures' history appends aren't atomic
-		var ready sync.WaitGroup
-		ready.Add(2)
-		start := make(chan struct{})
-		var ids [2]string
-		var outs [2]Outcome
-		var wg sync.WaitGroup
-		for n, f := range []*fixture{a, b} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				out, err := f.ephemeral(0, func(id string) {
-					ids[n] = id
-					setup.Lock()
-					f.current(id)
-					f.session(fmt.Sprintf("-p%d", n), id)
-					setup.Unlock()
-					ready.Done()
-					<-start // both quit at the same moment
-				}).Run(nil)
-				if err != nil {
-					t.Error(err)
+func TestEphemeralRefusesTheAgentsReopenFlags(t *testing.T) {
+	eachShape(t, func(t *testing.T, s shape) {
+		for flag := range s.reopen {
+			for _, arg := range []string{flag, flag + "=x"} {
+				f := newFakeAgent()
+				_, err := f.run(t, s, []string{"--model", "o", arg}, 0, nil)
+				if err == nil || !strings.Contains(err.Error(), arg) || f.starts != 0 || f.next != 0 {
+					t.Errorf("%s: err = %v, starts = %d", arg, err, f.starts)
 				}
-				outs[n] = out
-			}()
-		}
-		ready.Wait()
-		close(start)
-		wg.Wait()
-		for n, f := range []*fixture{a, b} {
-			if len(outs[n].EraseErrors) != 0 {
-				t.Fatalf("run %d: %v", n, outs[n].EraseErrors)
 			}
-			f.gone(fmt.Sprintf("-p%d", n), ids[n])
 		}
-	}
+	})
 }
 
 func TestEphemeralPassesOnWhatFollowsDoubleDash(t *testing.T) {
-	f := newFixture(t)
-	f.run([]string{"--", "-c"}, 0, func(string) {}) // a prompt that happens to be "-c"
-	if f.calls != 1 {
-		t.Fatal("arguments after -- were refused")
+	eachShape(t, func(t *testing.T, s shape) {
+		for flag := range s.reopen {
+			f := newFakeAgent()
+			if _, err := f.run(t, s, []string{"--", flag}, 0, f.session); err != nil || f.starts != 1 {
+				t.Errorf("a prompt %q after -- was refused: %v", flag, err)
+			}
+		}
+	})
+}
+
+func TestEphemeralPassesArgsAndExitCode(t *testing.T) {
+	eachShape(t, func(t *testing.T, s shape) {
+		for _, code := range []int{0, 3, 143} { // 143 = killed by SIGTERM
+			f := newFakeAgent()
+			var argv []string
+			out, err := f.run(t, s, []string{"--model", "o"}, code, func(a []string) { argv = a; f.session(a) })
+			if err != nil || out.ExitCode != code {
+				t.Fatalf("code %d: out = %+v, err = %v", code, out, err)
+			}
+			if !slices.Equal(argv[2:], []string{"--model", "o"}) {
+				t.Fatalf("ran %q", argv)
+			}
+		}
+	})
+}
+
+func TestEphemeralErasesItsSessionAndNothingThatExisted(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent("old")
+		out, err := f.run(t, s, nil, 0, f.session)
+		if err != nil || !slices.Equal(out.Erased, []string{"new-1"}) || !slices.Equal(f.erased, []string{"new-1"}) {
+			t.Fatalf("out = %+v, erased = %v, err = %v", out, f.erased, err)
+		}
+		if !f.sessions["old"] || f.sessions["new-1"] {
+			t.Fatalf("sessions after = %v", f.sessions)
+		}
+	})
+}
+
+func TestEphemeralNeverErasesASessionReopenedFromInside(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent("old")
+		out, _ := f.run(t, s, nil, 0, func(argv []string) {
+			f.session(argv)
+			f.current = "old" // /resume of an older session
+		})
+		if slices.Contains(f.erased, "old") || slices.Contains(out.Unclaimed, "old") || !f.sessions["old"] {
+			t.Fatalf("out = %+v, erased = %v", out, f.erased)
+		}
+	})
+}
+
+func TestEphemeralLeavesUnattributedSessionsAlone(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent("old")
+		out, _ := f.run(t, s, nil, 0, func(argv []string) {
+			f.session(argv)
+			f.sessions["stranger"] = true // another process, or a /new it couldn't see
+		})
+		if !slices.Equal(out.Unclaimed, []string{"stranger"}) || slices.Contains(f.erased, "stranger") {
+			t.Fatalf("out = %+v, erased = %v", out, f.erased)
+		}
+	})
+}
+
+func TestEphemeralFollowsANewSessionOnlyWhenTheAgentCanTell(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent()
+		out, _ := f.run(t, s, nil, 0, func(argv []string) {
+			f.session(argv)
+			f.current = "cleared" // /clear or /new
+			f.sessions["cleared"] = true
+		})
+		// an agent that can tell has it erased; one that can't reports it
+		if s.follows != slices.Contains(out.Erased, "cleared") || s.follows == slices.Contains(out.Unclaimed, "cleared") {
+			t.Fatalf("follows = %v, out = %+v", s.follows, out)
+		}
+	})
+}
+
+func TestEphemeralKeepsANamedSessionOnlyWhereANameMeansKeep(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent()
+		f.names["new-1"] = "keep me"
+		out, _ := f.run(t, s, nil, 0, f.session)
+		kept := slices.Equal(out.Kept, []KeptSession{{"new-1", "keep me"}})
+		if kept != s.keepsName || kept == slices.Contains(f.erased, "new-1") {
+			t.Fatalf("keepsName = %v, out = %+v, erased = %v", s.keepsName, out, f.erased)
+		}
+	})
+}
+
+func TestEphemeralFailedEraseFailsTheRun(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		for _, code := range []int{0, 3} {
+			f := newFakeAgent()
+			f.failErase["new-1"] = true
+			out, err := f.run(t, s, nil, code, f.session)
+			want := code
+			if want == 0 {
+				want = 1
+			}
+			if err != nil || out.ExitCode != want || len(out.EraseErrors) != 1 {
+				t.Fatalf("code %d: out = %+v, err = %v", code, out, err)
+			}
+		}
+	})
+}
+
+func TestEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
+	eachErasingShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent("old")
+		f.listErr = errors.New("permission denied")
+		if _, err := f.run(t, s, nil, 0, f.session); err == nil || f.starts != 0 || f.next != 0 {
+			t.Fatalf("err = %v, starts = %d", err, f.starts)
+		}
+	})
+}
+
+func TestEphemeralLaunchFailureErasesOnlyTheFreshSession(t *testing.T) {
+	eachShape(t, func(t *testing.T, s shape) {
+		f := newFakeAgent("old")
+		_, err := f.cleanup(s).run(nil, func([]string) (Process, error) {
+			return nil, NotInstalled(s.agent)
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "not installed") {
+			t.Fatalf("err = %v", err)
+		}
+		if !f.sessions["old"] || slices.Contains(f.erased, "old") {
+			t.Fatalf("erased = %v", f.erased)
+		}
+		if want := !s.noSave; want != slices.Equal(f.erased, []string{"new-1"}) {
+			t.Fatalf("noSave = %v, erased = %v", s.noSave, f.erased)
+		}
+	})
+}
+
+func TestEphemeralNoSaveAgentIsJustRun(t *testing.T) {
+	f := newFakeAgent("old")
+	f.listErr = errors.New("never listed")
+	out, err := f.run(t, shapes[2], []string{"--resume", "x"}, 5, nil)
+	if err != nil || out.ExitCode != 5 || f.erased != nil || out.Erased != nil {
+		t.Fatalf("out = %+v, erased = %v, err = %v", out, f.erased, err)
 	}
 }

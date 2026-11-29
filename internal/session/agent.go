@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,7 @@ type Agent struct {
 	sessionID func(path string) string                // full session id, parsed from the file name
 	setName   func(a *Agent, path, name string) error // what SetName does
 	resume    func(id, path string) []string          // argv that reopens a session (path may be "")
-	ephemeral func(a *Agent, args []string, start Starter) (Outcome, error)
+	ephemeral func(a *Agent) (cleanup, error)         // its part of an ephemeral run
 	layout    layout
 }
 
@@ -51,7 +52,16 @@ func (a *Agent) SetName(path, name string) error { return a.setName(a, path, nam
 // RunEphemeral runs a session of this agent that leaves nothing behind.
 // start runs an argv that shares the terminal (the caller owns signals).
 func (a *Agent) RunEphemeral(args []string, start Starter) (Outcome, error) {
-	return a.ephemeral(a, args, start)
+	c, err := a.ephemeral(a)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return c.run(args, start, nil)
+}
+
+// NotInstalled is the error for an agent binary that isn't on PATH.
+func NotInstalled(bin string) error {
+	return fmt.Errorf("%s is not installed (not found on PATH)", bin)
 }
 
 // ClaudeDir is Claude Code's config directory, honouring CLAUDE_CONFIG_DIR.
@@ -81,7 +91,7 @@ var Agents = []*Agent{
 		resume: func(id, _ string) []string {
 			return []string{"claude", "--resume", id}
 		},
-		ephemeral: claudeEphemeral,
+		ephemeral: func(*Agent) (cleanup, error) { return DefaultClaudeHome().ephemeral(), nil },
 		layout:    folderLayout,
 	},
 	{
@@ -114,8 +124,10 @@ var Agents = []*Agent{
 			return []string{"pi", "--session", path}
 		},
 		// pi supports this natively: nothing is ever written
-		ephemeral: func(_ *Agent, args []string, start Starter) (Outcome, error) {
-			return runToEnd(start, append([]string{"pi", "--no-session"}, args...))
+		ephemeral: func(*Agent) (cleanup, error) {
+			return cleanup{agent: "pi", noSave: true, start: func(args []string) (string, []string, error) {
+				return "", append([]string{"pi", "--no-session"}, args...), nil
+			}}, nil
 		},
 		layout: folderLayout,
 	},
