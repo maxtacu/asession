@@ -65,19 +65,19 @@ func fakeCodex(log string, args []string) int {
 	}
 }
 
-// fakeCodexHome points the codex agent and binary at a temp directory and
-// returns the agent, its home and the fake binary's log.
-func fakeCodexHome(t *testing.T) (codex *Agent, dir, log string) {
+// testCodex builds a codex agent on a temp home whose binary is this test
+// binary acting as the fake codex (through a wrapper that tells it where to
+// log), and returns the agent, its home and the fake binary's log.
+func testCodex(t *testing.T) (codex *Agent, dir, log string) {
 	t.Helper()
 	dir, _ = filepath.EvalSymlinks(t.TempDir())
-	codex = Lookup("codex")
-	root, trash, bin := codex.Root, codex.Trash, codexBin
-	codex.Root, codex.Trash = filepath.Join(dir, "sessions"), filepath.Join(dir, "archived_sessions")
-	codexBin = os.Args[0]
 	log = filepath.Join(dir, "codex.log")
-	t.Setenv("ASESSION_FAKE_CODEX", log)
-	t.Cleanup(func() { codex.Root, codex.Trash, codexBin = root, trash, bin })
-	return codex, dir, log
+	bin := filepath.Join(dir, "fake-codex")
+	script := "#!/bin/sh\nASESSION_FAKE_CODEX='" + log + "' exec '" + os.Args[0] + "' \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return newCodex(dir, bin), dir, log
 }
 
 func codexLog(t *testing.T, log string) []string {
@@ -91,7 +91,8 @@ func rollout(t *testing.T, dir, id, cwd string, lines ...string) string {
 }
 
 func TestCodexTranscript(t *testing.T) {
-	codex, dir, _ := fakeCodexHome(t)
+	t.Parallel()
+	codex, dir, _ := testCodex(t)
 	day := filepath.Join(codex.Root, "2026", "11", "26")
 	f := rollout(t, day, sid, "/home/jane/app",
 		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions"}]}}`,
@@ -127,7 +128,8 @@ func TestCodexTranscript(t *testing.T) {
 }
 
 func TestCodexListingSharesAndRefreshesNames(t *testing.T) {
-	original, dir, _ := fakeCodexHome(t)
+	t.Parallel()
+	original, dir, _ := testCodex(t)
 	a := *original
 	first := rollout(t, a.Root, sid, "/app", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"text":"first prompt"}]}}}`)
 	second := rollout(t, a.Root, startedID, "/app")
@@ -160,7 +162,8 @@ func TestCodexListingSharesAndRefreshesNames(t *testing.T) {
 }
 
 func TestCodexGoesThroughCodex(t *testing.T) {
-	codex, _, log := fakeCodexHome(t)
+	t.Parallel()
+	codex, _, log := testCodex(t)
 	f := rollout(t, filepath.Join(codex.Root, "2026", "11", "26"), sid, "/w")
 	if _, err := Remove([]Target{{codex, f}}, false); err != nil {
 		t.Fatal(err)
@@ -203,7 +206,7 @@ func TestCodexGoesThroughCodex(t *testing.T) {
 }
 
 func TestCodexEphemeral(t *testing.T) {
-	codex, dir, log := fakeCodexHome(t)
+	codex, dir, log := testCodex(t)
 	work := filepath.Join(dir, "work")
 	_ = os.MkdirAll(work, 0o755)
 	t.Chdir(work)

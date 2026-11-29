@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// These tests run Claude's part of an ephemeral run (ClaudeHome.ephemeral)
+// These tests run Claude's part of an ephemeral run (claudeHome.ephemeral)
 // through the shared run, against a temp Claude home. A fake process stands in
 // for the claude binary: while "running" it writes what the real Claude would,
 // then exits, deleting its sessions/<pid>.json like Claude. The test drives the
@@ -28,7 +28,7 @@ func (p *fakeProcess) Done() <-chan int { return p.done }
 type fixture struct {
 	t     *testing.T
 	pid   int // of the fake claude
-	home  ClaudeHome
+	home  claudeHome
 	ticks chan time.Time
 	calls int
 }
@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func newFixtureAt(t *testing.T, dir string) *fixture {
-	return &fixture{t: t, pid: 4242, home: ClaudeHome{Dir: dir}, ticks: make(chan time.Time)}
+	return &fixture{t: t, pid: 4242, home: claudeHome{newClaude(dir)}, ticks: make(chan time.Time)}
 }
 
 // poll returns once Run has looked at the disk after everything written so far:
@@ -85,7 +85,7 @@ func (f *fixture) ephemeral(code int, script func(sid string)) claudeRun {
 }
 
 func (f *fixture) path(parts ...string) string {
-	return filepath.Join(append([]string{f.home.Dir}, parts...)...)
+	return filepath.Join(append([]string{f.home.dir()}, parts...)...)
 }
 
 // write reports failures with Error, not Fatal: scripts run on the fake
@@ -187,6 +187,7 @@ const (
 )
 
 func TestClaudeEphemeralErasesEverythingItCreated(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.session("-old-proj", old)
 
@@ -212,6 +213,7 @@ func TestClaudeEphemeralErasesEverythingItCreated(t *testing.T) {
 }
 
 func TestClaudeEphemeralFollowsClear(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("x", "projects", "-p", "unrelated.txt") // keeps the project folder alive
 
@@ -241,6 +243,7 @@ func TestClaudeEphemeralFollowsClear(t *testing.T) {
 }
 
 func TestClaudeEphemeralKeepsRenamedSession(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	var sid string
 	out := f.run(nil, 0, func(id string) {
@@ -255,6 +258,7 @@ func TestClaudeEphemeralKeepsRenamedSession(t *testing.T) {
 }
 
 func TestClaudeEphemeralNeverErasesAResumedSession(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.session("-old-proj", old)
 	out := f.run(nil, 0, func(string) {
@@ -269,6 +273,7 @@ func TestClaudeEphemeralNeverErasesAResumedSession(t *testing.T) {
 }
 
 func TestClaudeEphemeralNeverErasesASessionCreatedElsewhereMeanwhile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	out := f.run(nil, 0, func(id string) {
 		f.current(id)
@@ -285,6 +290,7 @@ func TestClaudeEphemeralNeverErasesASessionCreatedElsewhereMeanwhile(t *testing.
 }
 
 func TestClaudeEphemeralConfigDirWithGlobCharacters(t *testing.T) {
+	t.Parallel()
 	f := newFixtureAt(t, filepath.Join(t.TempDir(), "[work] *?", ".claude"))
 	f.session("-old-proj", old)
 	var sid string
@@ -304,6 +310,7 @@ func TestClaudeEphemeralConfigDirWithGlobCharacters(t *testing.T) {
 }
 
 func TestClaudeEphemeralIgnoresGarbageInTheRegistry(t *testing.T) {
+	t.Parallel()
 	for _, registry := range []string{`{"sessionId":"*"}`, `not json`, `{"sessionId":"../x"}`} {
 		f := newFixture(t)
 		f.session("-old-proj", old)
@@ -319,6 +326,7 @@ func TestClaudeEphemeralIgnoresGarbageInTheRegistry(t *testing.T) {
 }
 
 func TestClaudeEphemeralHistoryKeepsOtherSessionsLines(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.session("-old-proj", old)
 	var sid string
@@ -338,6 +346,7 @@ func TestClaudeEphemeralHistoryKeepsOtherSessionsLines(t *testing.T) {
 }
 
 func TestClaudeEphemeralHistoryNeverMergesAHalfWrittenLine(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.session("-old-proj", old)
 	out := f.run(nil, 0, func(id string) {
@@ -355,6 +364,7 @@ func TestClaudeEphemeralHistoryNeverMergesAHalfWrittenLine(t *testing.T) {
 }
 
 func TestClaudeEphemeralLeavesASymlinkedHistoryAlone(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	real := filepath.Join(t.TempDir(), "history.jsonl")
 	var sid string
@@ -394,6 +404,7 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 }
 
 func TestClaudeEphemeralReportsWhatItCouldNotErase(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	f := newFixture(t)
 	var sid string
@@ -415,12 +426,13 @@ func TestClaudeEphemeralReportsWhatItCouldNotErase(t *testing.T) {
 }
 
 func TestClaudeEphemeralReportsAHistoryItCouldNotRewrite(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	f := newFixture(t)
 	out := f.run(nil, 0, func(id string) {
 		f.current(id)
 		f.session("-p", id)
-		chmod(t, f.home.Dir, 0o500) // no room for the rewritten history file
+		chmod(t, f.home.dir(), 0o500) // no room for the rewritten history file
 	})
 	if len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), "prompt history") {
 		t.Fatalf("erase errors = %v", out.EraseErrors)
@@ -428,6 +440,7 @@ func TestClaudeEphemeralReportsAHistoryItCouldNotRewrite(t *testing.T) {
 }
 
 func TestClaudeEphemeralNeverErasesASymlinkedTranscript(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.session("-old-proj", old)
 	target := f.path("projects", "-old-proj", old+".jsonl")
@@ -449,6 +462,7 @@ func TestClaudeEphemeralNeverErasesASymlinkedTranscript(t *testing.T) {
 }
 
 func TestClaudeEphemeralWorksInASymlinkedProjectFolder(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	real := t.TempDir()
 	if err := os.MkdirAll(f.path("projects"), 0o755); err != nil {
@@ -473,6 +487,7 @@ func TestClaudeEphemeralWorksInASymlinkedProjectFolder(t *testing.T) {
 }
 
 func TestClaudeEphemeralKeepsARenamedSessionItCannotRead(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	f := newFixture(t)
 	var sid string
@@ -489,6 +504,7 @@ func TestClaudeEphemeralKeepsARenamedSessionItCannotRead(t *testing.T) {
 }
 
 func TestClaudeEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	f := newFixture(t)
 	f.session("-old-proj", old)
@@ -500,6 +516,7 @@ func TestClaudeEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
 }
 
 func TestClaudeEphemeralLeavesOtherFoldersInAProjectAlone(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.write("x", "projects", "-p", "notes.txt")
 	if err := os.MkdirAll(f.path("projects", "-p", "memory"), 0o755); err != nil {
@@ -518,6 +535,7 @@ func TestClaudeEphemeralLeavesOtherFoldersInAProjectAlone(t *testing.T) {
 }
 
 func TestClaudeEphemeralReportsSessionsItCouldNotAttribute(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	var first string
 	out := f.run(nil, 0, func(id string) {
@@ -542,6 +560,7 @@ func TestClaudeEphemeralReportsSessionsItCouldNotAttribute(t *testing.T) {
 }
 
 func TestClaudeEphemeralRunsEndingTogetherBothCleanHistory(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 20; i++ {
 		dir := t.TempDir()
 		a, b := newFixtureAt(t, dir), newFixtureAt(t, dir)

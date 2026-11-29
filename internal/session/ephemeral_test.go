@@ -138,6 +138,7 @@ func eachErasingShape(t *testing.T, test func(t *testing.T, s shape)) {
 }
 
 func TestEphemeralRefusesTheAgentsReopenFlags(t *testing.T) {
+	t.Parallel()
 	eachShape(t, func(t *testing.T, s shape) {
 		for flag := range s.reopen {
 			for _, arg := range []string{flag, flag + "=x"} {
@@ -152,6 +153,7 @@ func TestEphemeralRefusesTheAgentsReopenFlags(t *testing.T) {
 }
 
 func TestEphemeralPassesOnWhatFollowsDoubleDash(t *testing.T) {
+	t.Parallel()
 	eachShape(t, func(t *testing.T, s shape) {
 		for flag := range s.reopen {
 			f := newFakeAgent()
@@ -163,6 +165,7 @@ func TestEphemeralPassesOnWhatFollowsDoubleDash(t *testing.T) {
 }
 
 func TestEphemeralPassesArgsAndExitCode(t *testing.T) {
+	t.Parallel()
 	eachShape(t, func(t *testing.T, s shape) {
 		for _, code := range []int{0, 3, 143} { // 143 = killed by SIGTERM
 			f := newFakeAgent()
@@ -179,6 +182,7 @@ func TestEphemeralPassesArgsAndExitCode(t *testing.T) {
 }
 
 func TestEphemeralErasesItsSessionAndNothingThatExisted(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent("old")
 		out, err := f.run(t, s, nil, 0, f.session)
@@ -192,6 +196,7 @@ func TestEphemeralErasesItsSessionAndNothingThatExisted(t *testing.T) {
 }
 
 func TestEphemeralNeverErasesASessionReopenedFromInside(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent("old")
 		out, _ := f.run(t, s, nil, 0, func(argv []string) {
@@ -205,6 +210,7 @@ func TestEphemeralNeverErasesASessionReopenedFromInside(t *testing.T) {
 }
 
 func TestEphemeralLeavesUnattributedSessionsAlone(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent("old")
 		out, _ := f.run(t, s, nil, 0, func(argv []string) {
@@ -218,6 +224,7 @@ func TestEphemeralLeavesUnattributedSessionsAlone(t *testing.T) {
 }
 
 func TestEphemeralFollowsANewSessionOnlyWhenTheAgentCanTell(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent()
 		out, _ := f.run(t, s, nil, 0, func(argv []string) {
@@ -233,6 +240,7 @@ func TestEphemeralFollowsANewSessionOnlyWhenTheAgentCanTell(t *testing.T) {
 }
 
 func TestEphemeralKeepsANamedSessionOnlyWhereANameMeansKeep(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent()
 		f.names["new-1"] = "keep me"
@@ -245,6 +253,7 @@ func TestEphemeralKeepsANamedSessionOnlyWhereANameMeansKeep(t *testing.T) {
 }
 
 func TestEphemeralFailedEraseFailsTheRun(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		for _, code := range []int{0, 3} {
 			f := newFakeAgent()
@@ -262,6 +271,7 @@ func TestEphemeralFailedEraseFailsTheRun(t *testing.T) {
 }
 
 func TestEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
+	t.Parallel()
 	eachErasingShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent("old")
 		f.listErr = errors.New("permission denied")
@@ -272,6 +282,7 @@ func TestEphemeralRefusesToStartWhenItCannotListSessions(t *testing.T) {
 }
 
 func TestEphemeralLaunchFailureErasesOnlyTheFreshSession(t *testing.T) {
+	t.Parallel()
 	eachShape(t, func(t *testing.T, s shape) {
 		f := newFakeAgent("old")
 		_, err := f.cleanup(s).run(nil, func([]string) (Process, error) {
@@ -290,6 +301,7 @@ func TestEphemeralLaunchFailureErasesOnlyTheFreshSession(t *testing.T) {
 }
 
 func TestEphemeralNoSaveAgentIsJustRun(t *testing.T) {
+	t.Parallel()
 	f := newFakeAgent("old")
 	f.listErr = errors.New("never listed")
 	out, err := f.run(t, shapes[2], []string{"--resume", "x"}, 5, nil)

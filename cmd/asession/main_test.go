@@ -6,6 +6,7 @@ import (
 )
 
 func TestExitCode(t *testing.T) {
+	t.Parallel()
 	for script, want := range map[string]int{
 		"exit 0":        0,
 		"exit 3":        3,

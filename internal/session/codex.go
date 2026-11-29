@@ -24,11 +24,8 @@ import (
 	"time"
 )
 
-// codexBin is the codex executable (tests point it at a fake).
-var codexBin = "codex"
-
 // codexServerTimeout bounds one app-server conversation, in case codex hangs.
-var codexServerTimeout = 60 * time.Second
+const codexServerTimeout = 60 * time.Second
 
 func isCodexTranscript(name string) bool {
 	return strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, ".jsonl") && !strings.HasPrefix(name, ".")
@@ -62,9 +59,9 @@ var codexLayout = layout{
 	},
 	remove: func(a *Agent, path string, purge bool, _ string) error {
 		if purge {
-			return codexCmd("delete", "--force", a.SessionID(path))
+			return codexCmd(a, "delete", "--force", a.SessionID(path))
 		}
-		return codexCmd("archive", a.SessionID(path))
+		return codexCmd(a, "archive", a.SessionID(path))
 	},
 	listTrash: func(a *Agent) []Trashed {
 		entries, _ := os.ReadDir(a.Trash)
@@ -81,7 +78,7 @@ var codexLayout = layout{
 		return out
 	},
 	restore: func(a *Agent, path string) (string, error) {
-		if err := codexCmd("unarchive", a.SessionID(path)); err != nil {
+		if err := codexCmd(a, "unarchive", a.SessionID(path)); err != nil {
 			return "", err
 		}
 		// codex files it back under the day in its name: rollout-YYYY-MM-DDT...
@@ -98,7 +95,7 @@ var codexLayout = layout{
 // codexNames reads the latest name for each thread. An empty name clears it.
 func codexNames(a *Agent, onlyID string) (map[string]string, error) {
 	names := make(map[string]string)
-	index := filepath.Join(filepath.Dir(a.Root), "session_index.jsonl")
+	index := filepath.Join(a.Dir, "session_index.jsonl")
 	err := eachLine(index, func(line []byte) error {
 		if onlyID != "" && !bytes.Contains(line, []byte(onlyID)) {
 			return nil
@@ -122,7 +119,7 @@ func codexNames(a *Agent, onlyID string) (map[string]string, error) {
 // database and appends to session_index.jsonl, exactly as /rename does.
 func codexSetName(a *Agent, path, name string) error {
 	id := a.SessionID(path)
-	s, err := startCodexServer()
+	s, err := startCodexServer(a)
 	if err != nil {
 		return err
 	}
@@ -167,7 +164,7 @@ func codexEphemeral(a *Agent) (cleanup, error) {
 		agent:  "codex",
 		reopen: codexResumeFlags,
 		start: func(args []string) (string, []string, error) {
-			s, err := startCodexServer()
+			s, err := startCodexServer(a)
 			if err != nil {
 				return "", nil, err
 			}
@@ -195,7 +192,7 @@ func codexEphemeral(a *Agent) (cleanup, error) {
 			failed := map[string]bool{}
 			var errs []error
 			for _, id := range ids {
-				if err := codexCmd("delete", "--force", id); err != nil {
+				if err := codexCmd(a, "delete", "--force", id); err != nil {
 					failed[id] = true
 					errs = append(errs, err)
 				}
@@ -220,14 +217,15 @@ func codexIDsIn(a *Agent, cwd string) []string {
 	return ids
 }
 
-// codexCmd runs `codex args...`, turning a failure into an error with codex's message.
-func codexCmd(args ...string) error {
-	out, err := exec.Command(codexBin, args...).CombinedOutput()
+// codexCmd runs `codex args...` (the agent's bin), turning a failure into an
+// error with codex's message.
+func codexCmd(a *Agent, args ...string) error {
+	out, err := exec.Command(a.bin, args...).CombinedOutput()
 	if err == nil {
 		return nil
 	}
-	if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
-		return NotInstalled(codexBin)
+	if _, lookErr := exec.LookPath(a.bin); lookErr != nil {
+		return NotInstalled(a.bin)
 	}
 	msg := strings.TrimSpace(string(out))
 	if i := strings.LastIndex(msg, "\n"); i >= 0 {
@@ -246,8 +244,8 @@ type codexServer struct {
 	timer *time.Timer
 }
 
-func startCodexServer() (*codexServer, error) {
-	cmd := exec.Command(codexBin, "app-server")
+func startCodexServer(a *Agent) (*codexServer, error) {
+	cmd := exec.Command(a.bin, "app-server")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -257,8 +255,8 @@ func startCodexServer() (*codexServer, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
-			return nil, NotInstalled(codexBin)
+		if _, lookErr := exec.LookPath(a.bin); lookErr != nil {
+			return nil, NotInstalled(a.bin)
 		}
 		return nil, fmt.Errorf("cannot start codex app-server: %v", err)
 	}

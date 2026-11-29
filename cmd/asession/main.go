@@ -49,9 +49,11 @@ func die(format string, args ...any) {
 
 func main() {
 	argv := os.Args[1:]
+	// before anything changes directory: a relative config dir is taken against it
+	all := session.NewAgents(session.DefaultDirs())
 
 	if len(argv) > 0 {
-		if a := session.Lookup(argv[0]); a != nil {
+		if a := all.Lookup(argv[0]); a != nil {
 			runEphemeral(a, argv[1:])
 			return
 		}
@@ -62,7 +64,7 @@ func main() {
 	}
 
 	known := []string{"--purge", "--restore"}
-	for _, a := range session.Agents {
+	for _, a := range all {
 		known = append(known, "--"+a.Name)
 	}
 	var unknown []string
@@ -76,14 +78,14 @@ func main() {
 	}
 
 	// no agent flag -> every agent
-	var agents []*session.Agent
-	for _, a := range session.Agents {
+	var agents session.Agents
+	for _, a := range all {
 		if slices.Contains(argv, "--"+a.Name) {
 			agents = append(agents, a)
 		}
 	}
 	if len(agents) == 0 {
-		agents = session.Agents
+		agents = all
 	}
 
 	if slices.Contains(argv, "--restore") {
