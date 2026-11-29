@@ -205,7 +205,9 @@ A missing directory is skipped, so `asession` works with only one agent installe
 <summary>Internals</summary>
 
 - **Discovery** — lists the transcript locations above (`$CLAUDE_CONFIG_DIR/projects`
-  if you've set it).
+  and `$CODEX_HOME/sessions` if you've set them). `asession` reads these variables
+  the same way the agents do, once at start, and never passes them on: the agents it
+  launches see your environment unchanged, so both agree on where sessions live.
 - **Labels** — the project folder is a slug of the working directory. Claude turns
   every non-alphanumeric character into a dash (`/home/jane.doe/app` →
   `-home-jane-doe-app`); pi only replaces path separators and wraps it in `--`

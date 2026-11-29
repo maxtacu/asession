@@ -107,14 +107,6 @@ func (as Agents) Lookup(name string) *Agent {
 	return nil
 }
 
-// AgentList is every supported agent, built from DefaultDirs.
-// Deprecated: kept until callers take an Agents value.
-var AgentList = NewAgents(DefaultDirs())
-
-// Lookup returns the agent with the given name from AgentList, or nil.
-// Deprecated: kept until callers take an Agents value.
-func Lookup(name string) *Agent { return AgentList.Lookup(name) }
-
 func newClaude(dir string) *Agent {
 	return &Agent{
 		Name:          "claude",
