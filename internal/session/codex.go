@@ -205,8 +205,10 @@ func codexEphemeral(a *Agent) (cleanup, error) {
 	}, nil
 }
 
-// codexResumeFlags would point `codex resume <id>` at another thread, which would then be erased.
-var codexResumeFlags = map[string]bool{}
+// codexResumeFlags would point `codex resume <id>` at another thread, which
+// would then be erased. Arguments follow `codex resume <id>`, so subcommands
+// like fork can't apply; --all only changes what the picker lists.
+var codexResumeFlags = map[string]bool{"--last": true}
 
 func codexIDsIn(a *Agent, cwd string) []string {
 	var ids []string

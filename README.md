@@ -166,7 +166,9 @@ a normal one; `asession` prints the `claude --resume <id>` to get back to it.
   entries). Everything is deleted, even if you renamed it: Codex names sessions
   itself, so a name doesn't mean you want to keep it. Sessions started from inside
   it (`/new`) or by another `codex` in the same directory are left alone and listed
-  with their `codex resume` commands.
+  with their `codex resume` commands. `--last` is refused, since it would open (and
+  then delete) an older session. As with Claude, anything that can't be deleted is
+  reported, and `asession` exits 1 when Codex itself exited 0.
 
 </details>
 

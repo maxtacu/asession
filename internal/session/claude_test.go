@@ -404,7 +404,8 @@ func TestClaudeEphemeralReportsWhatItCouldNotErase(t *testing.T) {
 		f.write("x", "session-env", id, "locked", "f")
 		chmod(t, f.path("session-env", id, "locked"), 0o500)
 	})
-	if !erased(out, sid) || len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), sid) ||
+	// partly erased is not erased: it stays out of Erased, and the error says what's left
+	if erased(out, sid) || len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), sid) ||
 		!strings.Contains(out.EraseErrors[0].Error(), "locked") {
 		t.Fatalf("erase errors = %v", out.EraseErrors)
 	}

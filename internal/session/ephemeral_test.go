@@ -254,7 +254,7 @@ func TestEphemeralFailedEraseFailsTheRun(t *testing.T) {
 			if want == 0 {
 				want = 1
 			}
-			if err != nil || out.ExitCode != want || len(out.EraseErrors) != 1 {
+			if err != nil || out.ExitCode != want || len(out.EraseErrors) != 1 || out.Erased != nil {
 				t.Fatalf("code %d: out = %+v, err = %v", code, out, err)
 			}
 		}

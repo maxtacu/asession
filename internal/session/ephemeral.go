@@ -27,7 +27,7 @@ type Outcome struct {
 	// behind could not be erased.
 	ExitCode int
 	Kept     []KeptSession // sorted by id
-	Erased   []string      // sorted: the sessions it set out to erase
+	Erased   []string      // sorted: the sessions that were erased completely
 	// EraseErrors lists what could not be removed, or was kept because it could
 	// not be checked; those traces are still on disk.
 	EraseErrors []error
@@ -136,8 +136,12 @@ func (c cleanup) run(args []string, start Starter, ticks <-chan time.Time) (Outc
 	}
 	sort.Slice(out.Kept, func(i, j int) bool { return out.Kept[i].ID < out.Kept[j].ID })
 	sort.Strings(doomed)
-	_, errs := c.erase(doomed)
-	out.Erased = doomed
+	failed, errs := c.erase(doomed)
+	for _, sid := range doomed {
+		if !failed[sid] {
+			out.Erased = append(out.Erased, sid)
+		}
+	}
 	out.EraseErrors = append(out.EraseErrors, errs...)
 
 	seen := map[string]bool{}
