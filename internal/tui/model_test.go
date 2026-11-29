@@ -60,10 +60,17 @@ func run(m Model, cmd tea.Cmd) (Model, bool) {
 	return m, quit
 }
 
+// testClaude is a claude agent whose folders are in a temp dir, so nothing
+// a test does (a delete without purge, say) reaches the real ~/.claude.
+func testClaude(t *testing.T) *session.Agent {
+	t.Helper()
+	return session.NewAgents(session.Dirs{Claude: filepath.Join(t.TempDir(), "claude")}).Lookup("claude")
+}
+
 func fixture(t *testing.T, purge bool) (Model, []string) {
 	t.Helper()
 	dir := t.TempDir()
-	claude := session.Lookup("claude")
+	claude := testClaude(t)
 	var paths []string
 	for _, name := range []string{"alpha webapp", "beta homelab", "gamma webapp"} {
 		p := filepath.Join(dir, strings.Fields(name)[0]+".jsonl")
@@ -89,6 +96,7 @@ func fixture(t *testing.T, purge bool) (Model, []string) {
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func TestDeleteConfirm(t *testing.T) {
+	t.Parallel()
 	m, paths := fixture(t, true)
 
 	m, _ = press(t, m, "d", "n")
@@ -115,9 +123,10 @@ func TestDeleteConfirm(t *testing.T) {
 }
 
 func TestRename(t *testing.T) {
+	t.Parallel()
 	m, paths := fixture(t, false)
 	m, _ = press(t, m, "down", "r", "d", "a", "r", "k", " ", " ", "m", "o", "d", "e", "enter")
-	claude := session.Lookup("claude")
+	claude := testClaude(t)
 	if got := claude.CustomName(paths[1]); got != "dark mode" {
 		t.Fatalf("name = %q", got)
 	}
@@ -139,6 +148,7 @@ func TestRename(t *testing.T) {
 }
 
 func TestSearchAndEsc(t *testing.T) {
+	t.Parallel()
 	m, paths := fixture(t, false)
 	m, _ = press(t, m, "/", "w", "e", "b", " ", "g", "a", "m")
 	if len(m.visible) != 1 || m.items[m.visible[0]].Path != paths[2] {
@@ -159,6 +169,7 @@ func TestSearchAndEsc(t *testing.T) {
 }
 
 func TestOpen(t *testing.T) {
+	t.Parallel()
 	m, paths := fixture(t, false)
 	m, quit := press(t, m, "down", "enter")
 	if !quit || m.result.Open == nil || m.result.Open.Path != paths[1] {
@@ -167,6 +178,7 @@ func TestOpen(t *testing.T) {
 }
 
 func TestRestorePicker(t *testing.T) {
+	t.Parallel()
 	m, paths := fixture(t, false)
 	m.cfg.Restore = true
 	m.mode = searching
@@ -178,6 +190,7 @@ func TestRestorePicker(t *testing.T) {
 }
 
 func TestFilterRanksAndKeepsOrder(t *testing.T) {
+	t.Parallel()
 	items := []Item{{Label: "claude webapp fix"}, {Label: "pi homelab"}, {Label: "claude webapp new"}}
 	if got := filter("claude web", items); len(got) != 2 || got[0] != 0 || got[1] != 2 {
 		t.Fatalf("filter = %v", got)

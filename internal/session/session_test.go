@@ -12,22 +12,22 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// fakeAgents points both agents at a temp directory for the duration of the test.
-func fakeAgents(t *testing.T) (claude, pi *Agent, dir string) {
+// testAgents builds every agent on folders inside a fresh temp dir.
+func testAgents(t *testing.T) (as Agents, dir string) {
 	t.Helper()
 	dir = t.TempDir()
-	claude, pi = Lookup("claude"), Lookup("pi")
-	saved := []string{claude.Root, claude.Trash, pi.Root, pi.Trash}
-	codex := Lookup("codex") // never list the real ~/.codex
-	codexRoot, codexTrash := codex.Root, codex.Trash
-	codex.Root, codex.Trash = filepath.Join(dir, "codex", "sessions"), filepath.Join(dir, "codex", "archived_sessions")
-	claude.Root, claude.Trash = filepath.Join(dir, "claude", "projects"), filepath.Join(dir, "claude", "deleted-sessions")
-	pi.Root, pi.Trash = filepath.Join(dir, "pi", "sessions"), filepath.Join(dir, "pi", "deleted-sessions")
-	t.Cleanup(func() {
-		claude.Root, claude.Trash, pi.Root, pi.Trash = saved[0], saved[1], saved[2], saved[3]
-		codex.Root, codex.Trash = codexRoot, codexTrash
-	})
-	return claude, pi, dir
+	return NewAgents(Dirs{
+		Claude: filepath.Join(dir, "claude"),
+		Pi:     filepath.Join(dir, "pi"),
+		Codex:  filepath.Join(dir, "codex"),
+	}), dir
+}
+
+// testClaudePi is testAgents' claude and pi.
+func testClaudePi(t *testing.T) (claude, pi *Agent, dir string) {
+	t.Helper()
+	as, dir := testAgents(t)
+	return as.Lookup("claude"), as.Lookup("pi"), dir
 }
 
 func write(t *testing.T, path string, lines ...string) string {
@@ -52,7 +52,8 @@ func prompts(t *testing.T, a *Agent, path string) []string {
 const sid = "d1d696b2-1111-4222-8333-444455556666"
 
 func TestClaudeTranscript(t *testing.T) {
-	claude, _, dir := fakeAgents(t)
+	t.Parallel()
+	claude, _, dir := testClaudePi(t)
 	f := write(t, filepath.Join(dir, "x", sid+".jsonl"),
 		`{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}`,
 		`{"type":"user","message":{"content":"  why does the\n login   form submit twice?  "}}`,
@@ -85,7 +86,8 @@ func TestClaudeTranscript(t *testing.T) {
 }
 
 func TestPiTranscript(t *testing.T) {
-	_, pi, dir := fakeAgents(t)
+	t.Parallel()
+	_, pi, dir := testClaudePi(t)
 	f := write(t, filepath.Join(dir, "p", "2025-01-01_abcdef12-0000.jsonl"),
 		`{"type":"session","id":"s1","cwd":"/home/jane/app"}`,
 		`{"type":"message","id":"m1","message":{"role":"user","content":[{"type":"text","text":"write a compose file"}]}}`,
@@ -125,7 +127,8 @@ func TestPiTranscript(t *testing.T) {
 }
 
 func TestSessionIDAndResume(t *testing.T) {
-	claude, pi := Lookup("claude"), Lookup("pi")
+	t.Parallel()
+	claude, pi, _ := testClaudePi(t)
 	cf := "/c/proj/" + sid + ".jsonl"
 	pf := "/p/proj/2025-01-01T10-00-00-000Z_abcdef12-0000.jsonl"
 	for _, c := range []struct {
@@ -146,7 +149,7 @@ func TestSessionIDAndResume(t *testing.T) {
 	if got := strings.Join(pi.ResumeCommand(pf), " "); got != "pi --session "+pf {
 		t.Errorf("pi resume = %q", got)
 	}
-	codex := Lookup("codex")
+	codex := NewAgents(Dirs{}).Lookup("codex")
 	xf := "/x/2026/11/26/rollout-2026-11-26T10-39-25-" + sid + ".jsonl"
 	if got := codex.SessionID(xf); got != sid {
 		t.Errorf("codex SessionID = %q", got)
@@ -177,6 +180,7 @@ func (f fakeDone) Pid() int         { return 1 }
 func (f fakeDone) Done() <-chan int { return f.done }
 
 func TestProjectLabels(t *testing.T) {
+	t.Parallel()
 	names := []string{"-Users-jane-doe-src-webapp", "--Users-jane.doe-src-homelab--", "-Users-jane-doe-src-api-server"}
 	strip := CommonDepth(names)
 	if strip != 4 {
@@ -198,18 +202,20 @@ func TestProjectLabels(t *testing.T) {
 }
 
 func TestListTrashRestore(t *testing.T) {
-	claude, pi, dir := fakeAgents(t)
+	t.Parallel()
+	as, dir := testAgents(t)
+	claude, pi := as.Lookup("claude"), as.Lookup("pi")
 	a := write(t, filepath.Join(claude.Root, "-proj-a", sid+".jsonl"), `{"type":"user","message":{"content":"hi"}}`)
 	b := write(t, filepath.Join(pi.Root, "--proj-b--", "t_bbbbbbbb.jsonl"), `{}`)
 	write(t, filepath.Join(claude.Root, "-proj-a", "memory", "MEMORY.md"), "keep")
 	write(t, filepath.Join(pi.Root, "--proj-b--", "x.journal"), "keep")
 	_ = dir
 
-	all := List(AgentList, nil)
+	all := List(as, nil)
 	if len(all) != 2 {
 		t.Fatalf("List = %d sessions", len(all))
 	}
-	if got := List(AgentList, []string{"proj-b"}); len(got) != 1 || got[0].Path != b {
+	if got := List(as, []string{"proj-b"}); len(got) != 1 || got[0].Path != b {
 		t.Fatalf("filtered List = %v", got)
 	}
 
@@ -217,10 +223,10 @@ func TestListTrashRestore(t *testing.T) {
 	if err != nil || !strings.HasPrefix(report, "Moved 2 session(s) to trash.") {
 		t.Fatalf("Remove = %q, %v", report, err)
 	}
-	if len(List(AgentList, nil)) != 0 {
+	if len(List(as, nil)) != 0 {
 		t.Fatal("trashed sessions still listed")
 	}
-	trashed := ListTrash(AgentList)
+	trashed := ListTrash(as)
 	if len(trashed) != 2 {
 		t.Fatalf("ListTrash = %v", trashed)
 	}
@@ -244,7 +250,8 @@ func TestListTrashRestore(t *testing.T) {
 }
 
 func TestFolderMovePreservesOccupiedDestination(t *testing.T) {
-	claude, pi, _ := fakeAgents(t)
+	t.Parallel()
+	claude, pi, _ := testClaudePi(t)
 	for _, a := range []*Agent{claude, pi} {
 		t.Run(a.Name, func(t *testing.T) {
 			const batch = "20260101-000000"
@@ -272,9 +279,10 @@ func TestFolderMovePreservesOccupiedDestination(t *testing.T) {
 // The picker's rows were checked byte for byte against the original Python
 // version; these were captured from it on 2026-11-25, before it was removed.
 func TestRowsKeepTheirFormat(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1795000000, 0).UTC()
 	mb := func(m float64) int64 { return int64(m * 1048576) }
-	claude, pi := Lookup("claude"), Lookup("pi")
+	claude, pi, _ := testClaudePi(t)
 	ss := []Session{
 		{Agent: claude, Path: "/x/-Users-jane-src-webapp/d1d696b2-1111-4222-8333-444455556666.jsonl",
 			Project: "-Users-jane-src-webapp", ModTime: now.Add(-time.Minute), Size: mb(0.8),
@@ -312,7 +320,8 @@ func TestRowsKeepTheirFormat(t *testing.T) {
 }
 
 func TestProjectColumnAlignsWithIDHeader(t *testing.T) {
-	a := Lookup("claude")
+	t.Parallel()
+	a := NewAgents(Dirs{}).Lookup("claude")
 	now := time.Now()
 	for _, project := range []string{"日本語", strings.Repeat("界", 20), strings.Repeat("x", 32)} {
 		s := Session{Agent: a, Project: project, Path: "deadbeef.jsonl", ModTime: now}
@@ -325,5 +334,52 @@ func TestProjectColumnAlignsWithIDHeader(t *testing.T) {
 				t.Errorf("misaligned ID for %q:\n%s\n%s", project, header, row)
 			}
 		}
+	}
+}
+
+// DefaultDirs reads the same environment the agents do: empty means the
+// default, a leading ~ is the home folder, anything else is taken as is.
+func TestDefaultDirs(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	for _, c := range []struct{ env, want string }{
+		{"", filepath.Join(home, ".claude")},
+		{"~", home},
+		{"~/alt/claude", filepath.Join(home, "alt", "claude")},
+		{"/etc/claude", "/etc/claude"},
+		{"rel/claude", "rel/claude"},
+		{"~user/x", "~user/x"},
+	} {
+		t.Setenv("CLAUDE_CONFIG_DIR", c.env)
+		t.Setenv("CODEX_HOME", strings.Replace(c.env, "claude", "codex", 1))
+		d := DefaultDirs()
+		if d.Claude != c.want || d.Codex != strings.Replace(strings.Replace(c.want, "claude", "codex", 1), ".claude", ".codex", 1) {
+			t.Errorf("env %q: dirs = %+v, want claude %q", c.env, d, c.want)
+		}
+		if d.Pi != filepath.Join(home, ".pi", "agent") {
+			t.Errorf("pi = %q", d.Pi)
+		}
+	}
+}
+
+func TestNewAgentsKeepEverythingInTheirDirs(t *testing.T) {
+	t.Parallel()
+	as := NewAgents(Dirs{Claude: "/c", Pi: "/p", Codex: "/x"})
+	want := map[string][3]string{
+		"claude": {"/c", "/c/projects", "/c/deleted-sessions"},
+		"pi":     {"/p", "/p/sessions", "/p/deleted-sessions"},
+		"codex":  {"/x", "/x/sessions", "/x/archived_sessions"},
+	}
+	var names []string
+	for _, a := range as {
+		names = append(names, a.Name)
+		if got := [3]string{a.Dir, a.Root, a.Trash}; got != want[a.Name] {
+			t.Errorf("%s: dir, root, trash = %q, want %q", a.Name, got, want[a.Name])
+		}
+	}
+	if strings.Join(names, " ") != "claude pi codex" || as.Lookup("pi") != as[1] || as.Lookup("nope") != nil {
+		t.Fatalf("agents = %v", names)
+	}
+	if NewAgents(Dirs{}).Lookup("claude") == as.Lookup("claude") {
+		t.Fatal("each NewAgents must build its own agents")
 	}
 }
