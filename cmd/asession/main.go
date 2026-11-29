@@ -198,7 +198,7 @@ func openSession(a *session.Agent, path string) {
 func execAgent(cmd []string) {
 	bin, err := exec.LookPath(cmd[0])
 	if err != nil {
-		die("%s is not installed (not found on PATH)", cmd[0])
+		die("%v", session.NotInstalled(cmd[0]))
 	}
 	if err := syscall.Exec(bin, cmd, os.Environ()); err != nil {
 		die("cannot start %s: %v", cmd[0], err)
@@ -217,9 +217,6 @@ func runEphemeral(a *session.Agent, args []string) {
 		fmt.Fprintln(os.Stderr, "asession: could not erase everything this session left behind:")
 		for _, err := range out.EraseErrors {
 			fmt.Fprintf(os.Stderr, "  %v\n", err)
-		}
-		if out.ExitCode == 0 {
-			out.ExitCode = 1
 		}
 	}
 	if len(out.Unclaimed) > 0 {
@@ -254,7 +251,7 @@ func start(argv []string) (session.Process, error) {
 	if err := cmd.Start(); err != nil {
 		signal.Stop(sigs)
 		if _, lookErr := exec.LookPath(argv[0]); lookErr != nil {
-			return nil, fmt.Errorf("%s is not installed (not found on PATH)", argv[0])
+			return nil, session.NotInstalled(argv[0])
 		}
 		return nil, fmt.Errorf("cannot start %s: %v", argv[0], err)
 	}

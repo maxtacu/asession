@@ -135,58 +135,80 @@ func codexSetName(a *Agent, path, name string) error {
 	return err
 }
 
-// codexEphemeral creates a thread, resumes it in the terminal and deletes it
-// when codex exits. Sessions that appear in the same directory meanwhile
-// (/new, or another codex) are left alone and reported as Unclaimed.
-func codexEphemeral(a *Agent, args []string, start Starter) (Outcome, error) {
+// codexEphemeral is how an ephemeral run handles Codex sessions: create a
+// thread, resume it in the terminal and delete it when codex exits.
+//
+// Two things an ephemeral run can do for Claude it can't do for Codex:
+//   - keep a session the user named: Codex names every interactive thread
+//     itself (a generated title) and records nothing that tells a user's name
+//     from its own, so a name says nothing about wanting to keep it;
+//   - follow /new: Codex records no thread per process, so a thread that
+//     appears in the same directory meanwhile is reported as unclaimed.
+//
+// Codex has a no-save mode (thread/start {ephemeral: true}), but `codex
+// resume` needs the thread's rollout file and the TUI has no --ephemeral
+// flag. If either changes, this can become a noSave cleanup like pi's.
+func codexEphemeral(a *Agent) (cleanup, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return Outcome{}, err
+		return cleanup{}, err
 	}
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	before := codexIDsIn(a, cwd)
-
-	s, err := startCodexServer()
-	if err != nil {
-		return Outcome{}, err
-	}
-	res, err := s.call("thread/start", map[string]any{"cwd": cwd})
-	s.close()
-	if err != nil {
-		return Outcome{}, err
-	}
-	var started struct {
-		Thread struct{ ID string } `json:"thread"`
-	}
-	if json.Unmarshal(res, &started) != nil || !uuidRE.MatchString(started.Thread.ID) {
-		return Outcome{}, fmt.Errorf("codex thread/start returned no thread id: %s", res)
-	}
-	id := started.Thread.ID
-
-	out := Outcome{Erased: []string{id}}
-	p, startErr := start(append([]string{"codex", "resume", id}, args...))
-	if startErr == nil {
-		out.ExitCode = <-p.Done()
-	}
-	if err := codexCmd("delete", "--force", id); err != nil {
-		out.EraseErrors = append(out.EraseErrors, err)
-	}
-	if startErr != nil {
-		return out, startErr
-	}
-	for _, other := range codexIDsIn(a, cwd) {
-		if other != id && !slices.Contains(before, other) {
-			out.Unclaimed = append(out.Unclaimed, other)
+	here := func() map[string]bool {
+		ids := map[string]bool{}
+		for _, id := range codexIDsIn(a, cwd) {
+			ids[id] = true
 		}
+		return ids
 	}
-	slices.Sort(out.Unclaimed)
-	if out.ExitCode == 0 && len(out.EraseErrors) > 0 {
-		out.ExitCode = 1
-	}
-	return out, nil
+	return cleanup{
+		agent:  "codex",
+		reopen: codexResumeFlags,
+		start: func(args []string) (string, []string, error) {
+			s, err := startCodexServer()
+			if err != nil {
+				return "", nil, err
+			}
+			res, err := s.call("thread/start", map[string]any{"cwd": cwd})
+			s.close()
+			if err != nil {
+				return "", nil, err
+			}
+			var started struct {
+				Thread struct{ ID string } `json:"thread"`
+			}
+			if json.Unmarshal(res, &started) != nil || !uuidRE.MatchString(started.Thread.ID) {
+				return "", nil, fmt.Errorf("codex thread/start returned no thread id: %s", res)
+			}
+			id := started.Thread.ID
+			return id, append([]string{"codex", "resume", id}, args...), nil
+		},
+		sessions: func() (map[string]bool, error) { return here(), nil },
+		nearby: func(map[string]bool) []string {
+			ids := codexIDsIn(a, cwd)
+			slices.Sort(ids)
+			return ids
+		},
+		erase: func(ids []string) (map[string]bool, []error) {
+			failed := map[string]bool{}
+			var errs []error
+			for _, id := range ids {
+				if err := codexCmd("delete", "--force", id); err != nil {
+					failed[id] = true
+					errs = append(errs, err)
+				}
+			}
+			return failed, errs
+		},
+	}, nil
 }
+
+// codexResumeFlags would point `codex resume <id>` at another thread, which
+// would then be erased. Arguments follow `codex resume <id>`, so subcommands
+// like fork can't apply; --all only changes what the picker lists.
+var codexResumeFlags = map[string]bool{"--last": true}
 
 func codexIDsIn(a *Agent, cwd string) []string {
 	var ids []string
@@ -205,7 +227,7 @@ func codexCmd(args ...string) error {
 		return nil
 	}
 	if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
-		return fmt.Errorf("codex is not installed (not found on PATH)")
+		return NotInstalled(codexBin)
 	}
 	msg := strings.TrimSpace(string(out))
 	if i := strings.LastIndex(msg, "\n"); i >= 0 {
@@ -236,7 +258,7 @@ func startCodexServer() (*codexServer, error) {
 	}
 	if err := cmd.Start(); err != nil {
 		if _, lookErr := exec.LookPath(codexBin); lookErr != nil {
-			return nil, fmt.Errorf("codex is not installed (not found on PATH)")
+			return nil, NotInstalled(codexBin)
 		}
 		return nil, fmt.Errorf("cannot start codex app-server: %v", err)
 	}
