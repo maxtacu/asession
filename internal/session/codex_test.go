@@ -71,12 +71,13 @@ func fakeCodexHome(t *testing.T) (codex *Agent, dir, log string) {
 	t.Helper()
 	dir, _ = filepath.EvalSymlinks(t.TempDir())
 	codex = Lookup("codex")
-	root, trash, bin := codex.Root, codex.Trash, codexBin
+	root, trash, bin := codex.Root, codex.Trash, codex.bin
 	codex.Root, codex.Trash = filepath.Join(dir, "sessions"), filepath.Join(dir, "archived_sessions")
-	codexBin = os.Args[0]
+	codex.Dir, codex.bin = dir, os.Args[0]
 	log = filepath.Join(dir, "codex.log")
 	t.Setenv("ASESSION_FAKE_CODEX", log)
-	t.Cleanup(func() { codex.Root, codex.Trash, codexBin = root, trash, bin })
+	saved := codex.Dir
+	t.Cleanup(func() { codex.Root, codex.Trash, codex.bin, codex.Dir = root, trash, bin, saved })
 	return codex, dir, log
 }
 

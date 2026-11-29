@@ -18,9 +18,14 @@ import (
 // them, and how to rename, resume, trash and restore its sessions.
 type Agent struct {
 	Name  string
+	Dir   string // its config folder; Root and Trash are inside it
 	Root  string // where its sessions live (layout: see layout)
 	Trash string // where trashed (or archived) sessions go
 	Slug  func(cwd string) string
+
+	// bin is the executable asession runs itself, for an agent managed
+	// through its own CLI (codex); the resume and ephemeral commands use PATH.
+	bin string
 
 	promptMarkers []string // a line must contain one of these to be a user prompt
 	prompt        func(obj map[string]any) any
@@ -64,18 +69,58 @@ func NotInstalled(bin string) error {
 	return fmt.Errorf("%s is not installed (not found on PATH)", bin)
 }
 
-// ClaudeDir is Claude Code's config directory, honouring CLAUDE_CONFIG_DIR.
-var ClaudeDir = configDir("CLAUDE_CONFIG_DIR", ".claude")
+// Dirs is where the agents keep their data. These must be the folders the
+// agent programs themselves use: asession reads the same environment they do
+// (and never passes these on to them), so it and they agree.
+type Dirs struct {
+	Claude string // $CLAUDE_CONFIG_DIR or ~/.claude
+	Pi     string // ~/.pi/agent
+	Codex  string // $CODEX_HOME or ~/.codex
+}
 
-// CodexDir is Codex's home directory, honouring CODEX_HOME.
-var CodexDir = configDir("CODEX_HOME", ".codex")
+// DefaultDirs reads the agents' folders from the environment and the home
+// folder. A relative value is taken against the working directory, so call
+// it before changing directory.
+func DefaultDirs() Dirs {
+	return Dirs{
+		Claude: configDir("CLAUDE_CONFIG_DIR", ".claude"),
+		Pi:     filepath.Join(home(), ".pi", "agent"),
+		Codex:  configDir("CODEX_HOME", ".codex"),
+	}
+}
 
-// Agents lists every supported agent, in display order.
-var Agents = []*Agent{
-	{
+// Agents is the supported agents, in display order.
+type Agents []*Agent
+
+// NewAgents builds every supported agent on the given folders.
+func NewAgents(d Dirs) Agents {
+	return Agents{newClaude(d.Claude), newPi(d.Pi), newCodex(d.Codex, "codex")}
+}
+
+// Lookup returns the agent with the given name, or nil.
+func (as Agents) Lookup(name string) *Agent {
+	for _, a := range as {
+		if a.Name == name {
+			return a
+		}
+	}
+	return nil
+}
+
+// AgentList is every supported agent, built from DefaultDirs.
+// Deprecated: kept until callers take an Agents value.
+var AgentList = NewAgents(DefaultDirs())
+
+// Lookup returns the agent with the given name from AgentList, or nil.
+// Deprecated: kept until callers take an Agents value.
+func Lookup(name string) *Agent { return AgentList.Lookup(name) }
+
+func newClaude(dir string) *Agent {
+	return &Agent{
 		Name:          "claude",
-		Root:          filepath.Join(ClaudeDir, "projects"),
-		Trash:         filepath.Join(ClaudeDir, "deleted-sessions"),
+		Dir:           dir,
+		Root:          filepath.Join(dir, "projects"),
+		Trash:         filepath.Join(dir, "deleted-sessions"),
 		Slug:          ClaudeSlug,
 		promptMarkers: []string{`"type":"user"`, `"type": "user"`},
 		prompt: func(obj map[string]any) any {
@@ -91,13 +136,17 @@ var Agents = []*Agent{
 		resume: func(id, _ string) []string {
 			return []string{"claude", "--resume", id}
 		},
-		ephemeral: func(*Agent) (cleanup, error) { return DefaultClaudeHome().ephemeral(), nil },
+		ephemeral: func(a *Agent) (cleanup, error) { return claudeHome{a}.ephemeral(), nil },
 		layout:    folderLayout,
-	},
-	{
+	}
+}
+
+func newPi(dir string) *Agent {
+	return &Agent{
 		Name:          "pi",
-		Root:          filepath.Join(home(), ".pi", "agent", "sessions"),
-		Trash:         filepath.Join(home(), ".pi", "agent", "deleted-sessions"),
+		Dir:           dir,
+		Root:          filepath.Join(dir, "sessions"),
+		Trash:         filepath.Join(dir, "deleted-sessions"),
 		Slug:          PiSlug,
 		promptMarkers: []string{`"role":"user"`, `"role": "user"`},
 		prompt: func(obj map[string]any) any {
@@ -130,12 +179,17 @@ var Agents = []*Agent{
 			}}, nil
 		},
 		layout: folderLayout,
-	},
-	{
+	}
+}
+
+func newCodex(dir, bin string) *Agent {
+	return &Agent{
 		Name:  "codex",
-		Root:  filepath.Join(CodexDir, "sessions"),
-		Trash: filepath.Join(CodexDir, "archived_sessions"),
+		Dir:   dir,
+		Root:  filepath.Join(dir, "sessions"),
+		Trash: filepath.Join(dir, "archived_sessions"),
 		Slug:  ClaudeSlug, // Codex has no project folders; this labels the session's cwd
+		bin:   bin,
 		// prompts as the TUI shows them; the model-facing user messages also carry injected AGENTS.md text
 		promptMarkers: []string{`"UserMessage"`},
 		prompt: func(obj map[string]any) any {
@@ -154,17 +208,7 @@ var Agents = []*Agent{
 		},
 		ephemeral: codexEphemeral,
 		layout:    codexLayout,
-	},
-}
-
-// Lookup returns the agent with the given name, or nil.
-func Lookup(name string) *Agent {
-	for _, a := range Agents {
-		if a.Name == name {
-			return a
-		}
 	}
-	return nil
 }
 
 func stem(path string) string {

@@ -17,15 +17,14 @@ func fakeAgents(t *testing.T) (claude, pi *Agent, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	claude, pi = Lookup("claude"), Lookup("pi")
-	saved := []string{claude.Root, claude.Trash, pi.Root, pi.Trash, ClaudeDir}
+	saved := []string{claude.Root, claude.Trash, pi.Root, pi.Trash}
 	codex := Lookup("codex") // never list the real ~/.codex
 	codexRoot, codexTrash := codex.Root, codex.Trash
 	codex.Root, codex.Trash = filepath.Join(dir, "codex", "sessions"), filepath.Join(dir, "codex", "archived_sessions")
 	claude.Root, claude.Trash = filepath.Join(dir, "claude", "projects"), filepath.Join(dir, "claude", "deleted-sessions")
 	pi.Root, pi.Trash = filepath.Join(dir, "pi", "sessions"), filepath.Join(dir, "pi", "deleted-sessions")
-	ClaudeDir = filepath.Join(dir, "claude")
 	t.Cleanup(func() {
-		claude.Root, claude.Trash, pi.Root, pi.Trash, ClaudeDir = saved[0], saved[1], saved[2], saved[3], saved[4]
+		claude.Root, claude.Trash, pi.Root, pi.Trash = saved[0], saved[1], saved[2], saved[3]
 		codex.Root, codex.Trash = codexRoot, codexTrash
 	})
 	return claude, pi, dir
@@ -206,11 +205,11 @@ func TestListTrashRestore(t *testing.T) {
 	write(t, filepath.Join(pi.Root, "--proj-b--", "x.journal"), "keep")
 	_ = dir
 
-	all := List(Agents, nil)
+	all := List(AgentList, nil)
 	if len(all) != 2 {
 		t.Fatalf("List = %d sessions", len(all))
 	}
-	if got := List(Agents, []string{"proj-b"}); len(got) != 1 || got[0].Path != b {
+	if got := List(AgentList, []string{"proj-b"}); len(got) != 1 || got[0].Path != b {
 		t.Fatalf("filtered List = %v", got)
 	}
 
@@ -218,10 +217,10 @@ func TestListTrashRestore(t *testing.T) {
 	if err != nil || !strings.HasPrefix(report, "Moved 2 session(s) to trash.") {
 		t.Fatalf("Remove = %q, %v", report, err)
 	}
-	if len(List(Agents, nil)) != 0 {
+	if len(List(AgentList, nil)) != 0 {
 		t.Fatal("trashed sessions still listed")
 	}
-	trashed := ListTrash(Agents)
+	trashed := ListTrash(AgentList)
 	if len(trashed) != 2 {
 		t.Fatalf("ListTrash = %v", trashed)
 	}

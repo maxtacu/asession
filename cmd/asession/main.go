@@ -62,7 +62,7 @@ func main() {
 	}
 
 	known := []string{"--purge", "--restore"}
-	for _, a := range session.Agents {
+	for _, a := range session.AgentList {
 		known = append(known, "--"+a.Name)
 	}
 	var unknown []string
@@ -77,13 +77,13 @@ func main() {
 
 	// no agent flag -> every agent
 	var agents []*session.Agent
-	for _, a := range session.Agents {
+	for _, a := range session.AgentList {
 		if slices.Contains(argv, "--"+a.Name) {
 			agents = append(agents, a)
 		}
 	}
 	if len(agents) == 0 {
-		agents = session.Agents
+		agents = session.AgentList
 	}
 
 	if slices.Contains(argv, "--restore") {

@@ -20,21 +20,19 @@ import (
 	"time"
 )
 
-// ClaudeHome is where Claude Code keeps its data ($CLAUDE_CONFIG_DIR or ~/.claude).
-type ClaudeHome struct{ Dir string }
+// claudeHome is the claude agent's config folder, as an ephemeral run sees it.
+type claudeHome struct{ a *Agent }
 
-// DefaultClaudeHome is the Claude config directory this process sees.
-func DefaultClaudeHome() ClaudeHome { return ClaudeHome{Dir: ClaudeDir} }
-
-func (h ClaudeHome) projects() string { return filepath.Join(h.Dir, "projects") }
+func (h claudeHome) dir() string      { return h.a.Dir }
+func (h claudeHome) projects() string { return h.a.Root }
 
 // claudeResumeFlags would point Claude at an existing (persistent) session, which we'd then erase.
 var claudeResumeFlags = map[string]bool{
 	"-r": true, "--resume": true, "-c": true, "--continue": true, "--session-id": true, "--fork-session": true,
 }
 
-// ephemeral is how an ephemeral run handles Claude sessions kept in h.
-func (h ClaudeHome) ephemeral() cleanup {
+// ephemeral is how an ephemeral run handles the claude agent's sessions.
+func (h claudeHome) ephemeral() cleanup {
 	return cleanup{
 		agent:  "claude",
 		reopen: claudeResumeFlags,
@@ -53,7 +51,7 @@ func (h ClaudeHome) ephemeral() cleanup {
 // projectDirs lists the project folders, following symlinked ones. It reads
 // the directory rather than globbing, so a config dir containing *, ? or [ works.
 // A missing projects/ is not an error.
-func (h ClaudeHome) projectDirs() ([]string, error) {
+func (h claudeHome) projectDirs() ([]string, error) {
 	entries, err := os.ReadDir(h.projects())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -74,7 +72,7 @@ func (h ClaudeHome) projectDirs() ([]string, error) {
 
 // transcriptsOf finds the transcripts of a session id: regular files, plus
 // anything else by that name (a symlink, say), which is never ours to erase.
-func (h ClaudeHome) transcriptsOf(sid string) (files, other []string) {
+func (h claudeHome) transcriptsOf(sid string) (files, other []string) {
 	dirs, _ := h.projectDirs()
 	for _, d := range dirs {
 		p := filepath.Join(d, sid+".jsonl")
@@ -92,7 +90,7 @@ func (h ClaudeHome) transcriptsOf(sid string) (files, other []string) {
 // sessionIDs is the set of session ids that have a transcript right now. Any
 // entry named <id>.jsonl counts, symlinks included, so that nothing that looks
 // like an existing session is ever taken for a new one.
-func (h ClaudeHome) sessionIDs() (map[string]bool, error) {
+func (h claudeHome) sessionIDs() (map[string]bool, error) {
 	dirs, err := h.projectDirs()
 	if err != nil {
 		return nil, err
@@ -114,7 +112,7 @@ func (h ClaudeHome) sessionIDs() (map[string]bool, error) {
 
 // nearby lists the sessions in the project folders that hold transcripts of
 // ours: the ones an ephemeral run may have created without being told.
-func (h ClaudeHome) nearby(ours map[string]bool) []string {
+func (h claudeHome) nearby(ours map[string]bool) []string {
 	dirs := map[string]bool{}
 	for sid := range ours {
 		files, _ := h.transcriptsOf(sid)
@@ -137,8 +135,8 @@ func (h ClaudeHome) nearby(ours map[string]bool) []string {
 
 // currentSession is the session id Claude Code records for its process
 // (it changes on /clear), or "".
-func (h ClaudeHome) currentSession(pid int) string {
-	data, err := os.ReadFile(filepath.Join(h.Dir, "sessions", fmt.Sprintf("%d.json", pid)))
+func (h claudeHome) currentSession(pid int) string {
+	data, err := os.ReadFile(filepath.Join(h.dir(), "sessions", fmt.Sprintf("%d.json", pid)))
 	if err != nil {
 		return ""
 	}
@@ -153,11 +151,10 @@ func (h ClaudeHome) currentSession(pid int) string {
 
 // customName is the name the user gave a session with /rename, or "". An
 // unreadable transcript is an error: it may be named.
-func (h ClaudeHome) customName(sid string) (string, error) {
-	claude := &Agent{titleMarkers: claudeTitleMarkers, title: claudeTitleOf} // only reads names
+func (h claudeHome) customName(sid string) (string, error) {
 	files, _ := h.transcriptsOf(sid)
 	for _, f := range files {
-		kind, text, ok, err := claude.sessionName(f)
+		kind, text, ok, err := h.a.sessionName(f)
 		if err != nil {
 			return "", err
 		}
@@ -170,7 +167,7 @@ func (h ClaudeHome) customName(sid string) (string, error) {
 
 // erase removes every trace Claude Code keeps per session id. No trash, no
 // undo. It returns the ids it could not fully remove, and why.
-func (h ClaudeHome) erase(ids []string) (map[string]bool, []error) {
+func (h claudeHome) erase(ids []string) (map[string]bool, []error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -206,8 +203,8 @@ func (h ClaudeHome) erase(ids []string) (map[string]bool, []error) {
 			fail(sid, fmt.Errorf("%s is not a regular file, so it was left alone", o))
 		}
 		doomed := []string{
-			filepath.Join(h.Dir, "file-history", sid),
-			filepath.Join(h.Dir, "session-env", sid),
+			filepath.Join(h.dir(), "file-history", sid),
+			filepath.Join(h.dir(), "session-env", sid),
 		}
 		for _, d := range dirs {
 			doomed = append(doomed, filepath.Join(d, sid)) // per-session folder next to the transcript
@@ -215,11 +212,11 @@ func (h ClaudeHome) erase(ids []string) (map[string]bool, []error) {
 		for _, d := range doomed {
 			fail(sid, os.RemoveAll(d))
 		}
-		todos, err := os.ReadDir(filepath.Join(h.Dir, "todos"))
+		todos, err := os.ReadDir(filepath.Join(h.dir(), "todos"))
 		fail(sid, err)
 		for _, f := range todos {
 			if strings.HasPrefix(f.Name(), sid) {
-				fail(sid, os.Remove(filepath.Join(h.Dir, "todos", f.Name())))
+				fail(sid, os.Remove(filepath.Join(h.dir(), "todos", f.Name())))
 			}
 		}
 	}
@@ -231,7 +228,7 @@ func (h ClaudeHome) erase(ids []string) (map[string]bool, []error) {
 			os.Remove(proj)
 		}
 	}
-	if err := dropHistory(h.Dir, filepath.Join(h.Dir, "history.jsonl"), ids); err != nil {
+	if err := dropHistory(h.dir(), filepath.Join(h.dir(), "history.jsonl"), ids); err != nil {
 		for _, sid := range ids { // their lines may still be there
 			failed[sid] = true
 		}

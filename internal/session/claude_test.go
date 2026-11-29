@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// These tests run Claude's part of an ephemeral run (ClaudeHome.ephemeral)
+// These tests run Claude's part of an ephemeral run (claudeHome.ephemeral)
 // through the shared run, against a temp Claude home. A fake process stands in
 // for the claude binary: while "running" it writes what the real Claude would,
 // then exits, deleting its sessions/<pid>.json like Claude. The test drives the
@@ -28,7 +28,7 @@ func (p *fakeProcess) Done() <-chan int { return p.done }
 type fixture struct {
 	t     *testing.T
 	pid   int // of the fake claude
-	home  ClaudeHome
+	home  claudeHome
 	ticks chan time.Time
 	calls int
 }
@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func newFixtureAt(t *testing.T, dir string) *fixture {
-	return &fixture{t: t, pid: 4242, home: ClaudeHome{Dir: dir}, ticks: make(chan time.Time)}
+	return &fixture{t: t, pid: 4242, home: claudeHome{newClaude(dir)}, ticks: make(chan time.Time)}
 }
 
 // poll returns once Run has looked at the disk after everything written so far:
@@ -85,7 +85,7 @@ func (f *fixture) ephemeral(code int, script func(sid string)) claudeRun {
 }
 
 func (f *fixture) path(parts ...string) string {
-	return filepath.Join(append([]string{f.home.Dir}, parts...)...)
+	return filepath.Join(append([]string{f.home.dir()}, parts...)...)
 }
 
 // write reports failures with Error, not Fatal: scripts run on the fake
@@ -420,7 +420,7 @@ func TestClaudeEphemeralReportsAHistoryItCouldNotRewrite(t *testing.T) {
 	out := f.run(nil, 0, func(id string) {
 		f.current(id)
 		f.session("-p", id)
-		chmod(t, f.home.Dir, 0o500) // no room for the rewritten history file
+		chmod(t, f.home.dir(), 0o500) // no room for the rewritten history file
 	})
 	if len(out.EraseErrors) != 1 || !strings.Contains(out.EraseErrors[0].Error(), "prompt history") {
 		t.Fatalf("erase errors = %v", out.EraseErrors)
