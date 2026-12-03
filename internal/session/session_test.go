@@ -434,3 +434,14 @@ func TestWorking(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupsKeepUnreadableFile(t *testing.T) {
+	t.Parallel()
+	g := Groups{File: write(t, filepath.Join(t.TempDir(), "groups.json"), "{not json")}
+	if err := g.Set([]string{"claude:x"}, "web"); err == nil {
+		t.Fatal("Set on a corrupt file must fail")
+	}
+	if data, _ := os.ReadFile(g.File); string(data) != "{not json" {
+		t.Fatalf("corrupt file overwritten: %q", data)
+	}
+}

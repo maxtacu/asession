@@ -22,6 +22,7 @@ type Session struct {
 	Size    int64
 	About   string // see Agent.Describe
 	Working bool   // the agent is mid-turn (checked only within LiveWindow)
+	Group   string // asession group path ("a/b"), "" for none (see Groups)
 }
 
 // dirs lists the non-hidden subdirectories of dir, sorted by name (missing dir -> none).

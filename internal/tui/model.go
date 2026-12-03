@@ -22,7 +22,8 @@ type Item struct {
 	Agent   *session.Agent
 	Path    string
 	Label   string
-	Working bool // drawn in orange
+	Working bool   // drawn in orange
+	Group   string // its asession group, "" for none
 }
 
 // Config sets up a picker.
@@ -30,6 +31,7 @@ type Config struct {
 	Restore bool          // restore picker: Enter returns the chosen rows, no delete or rename
 	Purge   bool          // d deletes permanently instead of trashing
 	Load    func() []Item // (re)reads the rows after a delete or rename
+	Groups  session.Groups
 }
 
 // Result is what the user chose when the picker closed.
@@ -44,24 +46,27 @@ const (
 	browsing   mode = iota
 	searching       // typing into the filter
 	confirming      // waiting for y/n on a delete
-	renaming        // typing a new name
+	renaming        // typing into the rename box; save says what it names
+	grouping        // the group popup is open
 )
 
 // Model is the Bubble Tea model. All UI state lives here.
 type Model struct {
 	cfg      Config
 	items    []Item
-	visible  []int // indices into items that pass the filter, in display order
+	visible  []row // what the list shows, in display order
 	cursor   int   // position in visible
 	offset   int   // first visible row on screen
 	selected map[string]bool
+	folded   map[string]bool // collapsed groups
 
 	mode   mode
 	search textinput.Model
 	rename textinput.Model
 	footer string
 
-	renameTarget   Item
+	save           func(m *Model, text string) tea.Cmd // what Enter does with the rename box
+	pop            popup
 	confirmTargets []Item
 	autoSelected   bool // d selected the highlighted row itself; undo that on cancel
 
@@ -91,8 +96,10 @@ func New(cfg Config, items []Item) Model {
 		cfg:      cfg,
 		items:    items,
 		selected: map[string]bool{},
+		folded:   map[string]bool{},
 		search:   newInput("> "),
 		rename:   newInput("Rename to: "),
+		pop:      popup{in: newInput("> ")},
 		preview:  viewport.New(0, 0),
 		cache:    map[string]string{},
 	}
@@ -213,11 +220,15 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 			return m, nil, false
 		case "enter":
 			m.mode = browsing
-			return m, m.saveName(), false
+			m.rename.Blur()
+			return m, m.save(&m, strings.Join(strings.Fields(m.rename.Value()), " ")), false
 		}
 		var cmd tea.Cmd
 		m.rename, cmd = m.rename.Update(k)
 		return m, cmd, false
+
+	case grouping:
+		return m.popupKey(key, k)
 
 	case searching:
 		switch {
@@ -248,7 +259,17 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	// browsing
 	switch key {
 	case "enter":
+		if g, ok := m.currentGroup(); ok {
+			m.fold(g, !m.folded[g])
+			return m, nil, false
+		}
 		return m.choose()
+	case "left":
+		m.foldUp()
+	case "right":
+		if g, ok := m.currentGroup(); ok {
+			m.fold(g, false)
+		}
 	case " ":
 		m.toggle()
 	case "/":
@@ -265,13 +286,16 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case "d":
 		m.startDelete()
 	case "r":
-		if it, ok := m.current(); ok {
-			m.mode = renaming
-			m.renameTarget = it
-			m.rename.Prompt = fmt.Sprintf("Rename %s %s to: ", it.Agent.Name, it.Agent.ShortID(it.Path))
-			m.rename.SetValue(it.Agent.CustomName(it.Path))
-			m.rename.CursorEnd()
-			m.rename.Focus()
+		if g, ok := m.currentGroup(); ok {
+			m.ask(fmt.Sprintf("Rename group %q to (a/b nests it): ", g), g,
+				func(m *Model, name string) tea.Cmd { return m.renameGroup(g, name) })
+		} else if it, ok := m.current(); ok {
+			m.ask(fmt.Sprintf("Rename %s %s to: ", it.Agent.Name, it.Agent.ShortID(it.Path)),
+				it.Agent.CustomName(it.Path), func(m *Model, name string) tea.Cmd { return m.saveName(it, name) })
+		}
+	case "g":
+		if ts := m.chosen(); len(ts) > 0 && !m.cfg.Restore {
+			m.openPopup(ts)
 		}
 	}
 	return m, nil, false
@@ -279,7 +303,7 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 
 // navigate handles the keys that work the same in every mode except confirming.
 func (m *Model) navigate(key string) bool {
-	if m.mode == confirming || m.mode == renaming {
+	if m.mode == confirming || m.mode == renaming || m.mode == grouping {
 		return false
 	}
 	page := max(m.listHeight()-1, 1)
@@ -317,10 +341,18 @@ func (m *Model) move(delta int) {
 }
 
 func (m Model) current() (Item, bool) {
-	if m.cursor < 0 || m.cursor >= len(m.visible) {
+	if m.cursor < 0 || m.cursor >= len(m.visible) || m.visible[m.cursor].item < 0 {
 		return Item{}, false
 	}
-	return m.items[m.visible[m.cursor]], true
+	return m.items[m.visible[m.cursor].item], true
+}
+
+// currentGroup is the group whose header row is highlighted.
+func (m Model) currentGroup() (string, bool) {
+	if m.cursor < 0 || m.cursor >= len(m.visible) || m.visible[m.cursor].item >= 0 {
+		return "", false
+	}
+	return m.visible[m.cursor].group, true
 }
 
 // toggle selects or deselects the highlighted row; the highlight stays put.
@@ -393,10 +425,54 @@ func (m *Model) startDelete() {
 	m.footer = fmt.Sprintf("%s %d session(s), %.1f MB?   y = yes   n / Esc = no", verb, len(ts), float64(size)/1048576)
 }
 
-func (m *Model) saveName() tea.Cmd {
-	name := strings.Join(strings.Fields(m.rename.Value()), " ")
-	m.rename.Blur()
-	t := m.renameTarget
+// ask opens the rename box with prompt and value; Enter calls save.
+func (m *Model) ask(prompt, value string, save func(m *Model, text string) tea.Cmd) {
+	m.mode = renaming
+	m.save = save
+	m.rename.Prompt = prompt
+	m.rename.SetValue(value)
+	m.rename.CursorEnd()
+	m.rename.Focus()
+}
+
+func (m *Model) setGroup(ts []Item, name string) tea.Cmd {
+	keys := make([]string, len(ts))
+	for i, t := range ts {
+		keys[i] = session.GroupKey(t.Agent, t.Path)
+	}
+	if err := m.cfg.Groups.Set(keys, name); err != nil {
+		m.footer = "Grouping failed: " + err.Error()
+		return nil
+	}
+	if name == "" {
+		m.footer = fmt.Sprintf("Ungrouped %d session(s)", len(ts))
+	} else {
+		m.footer = fmt.Sprintf("Grouped %d session(s) as: %s", len(ts), name)
+	}
+	m.selected = map[string]bool{}
+	return m.reload()
+}
+
+func (m *Model) renameGroup(from, to string) tea.Cmd {
+	if to = cleanGroup(to); to == "" {
+		m.footer = "Group name unchanged: it can't be empty."
+		return nil
+	}
+	if err := m.cfg.Groups.Rename(from, to); err != nil {
+		m.footer = "Group rename failed: " + err.Error()
+		return nil
+	}
+	for g := range m.folded { // the group and its subgroups keep their folds
+		if inGroup(g, from) {
+			delete(m.folded, g)
+			m.folded[to+g[len(from):]] = true
+		}
+	}
+	m.footer = "Group renamed to: " + to
+	return m.reload()
+}
+
+func (m *Model) saveName(t Item, name string) tea.Cmd {
 	switch {
 	case name == "":
 		m.footer = "Name unchanged: it can't be empty."
@@ -449,20 +525,34 @@ func isFile(p string) bool {
 
 // refilter recomputes the visible rows from the query and moves to the top.
 func (m *Model) refilter() {
-	m.visible = filter(m.search.Value(), m.items)
+	m.visible = m.rows()
 	m.cursor, m.offset = 0, 0
 }
 
 // replaceItems swaps in reloaded rows, keeping the cursor on the same
-// session, or at the same position if that session is gone.
+// session or group row, or at the same position if that one is gone.
 func (m *Model) replaceItems(items []Item) {
-	it, _ := m.current()
-	cur, off := m.cursor, m.offset
+	key := m.cursorKey() // before the swap: rows index the old items
 	m.items = items
-	m.visible = filter(m.search.Value(), m.items)
-	m.cursor, m.offset = cur, off
-	for i, v := range m.visible {
-		if m.items[v].Path == it.Path {
+	m.relistAt(key)
+}
+
+func (m Model) cursorKey() string {
+	if m.cursor >= 0 && m.cursor < len(m.visible) {
+		return m.rowKey(m.visible[m.cursor])
+	}
+	return ""
+}
+
+// relist rebuilds the rows after a fold, keeping the cursor on its row.
+func (m *Model) relist() { m.relistAt(m.cursorKey()) }
+
+// relistAt rebuilds the rows with the cursor on the row with this key, or
+// at the same position if that row is gone.
+func (m *Model) relistAt(key string) {
+	m.visible = m.rows()
+	for i, r := range m.visible {
+		if m.rowKey(r) == key {
 			m.cursor = i
 			break
 		}
@@ -483,7 +573,7 @@ func filter(query string, items []Item) []int {
 	}
 	labels := make([]string, len(items))
 	for i, it := range items {
-		labels[i] = it.Label
+		labels[i] = it.Group + " " + it.Label // the group is searchable too
 	}
 	score := map[int]int{}
 	for n, term := range terms {

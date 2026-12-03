@@ -134,13 +134,18 @@ func roots(agents []*session.Agent, trash bool) string {
 }
 
 func browse(agents []*session.Agent, filters []string, purge bool) {
+	groups := session.DefaultGroups()
 	load := func() []tui.Item {
 		found := session.List(agents, filters)
+		names, _ := groups.Load() // unreadable: shown ungrouped; g reports the error
+		for i := range found {
+			found[i].Group = names[session.GroupKey(found[i].Agent, found[i].Path)]
+		}
 		now := time.Now()
 		strip := session.CommonDepth(session.Projects(found))
 		items := make([]tui.Item, len(found))
 		for i, s := range found {
-			items[i] = tui.Item{Agent: s.Agent, Path: s.Path, Label: session.Row(s, now, strip), Working: s.Working}
+			items[i] = tui.Item{Agent: s.Agent, Path: s.Path, Label: session.Row(s, now, strip), Working: s.Working, Group: s.Group}
 		}
 		return items
 	}
@@ -148,7 +153,7 @@ func browse(agents []*session.Agent, filters []string, purge bool) {
 	if len(items) == 0 {
 		die("No sessions found under %s", roots(agents, false))
 	}
-	res, err := tui.Run(tui.Config{Purge: purge, Load: load}, items)
+	res, err := tui.Run(tui.Config{Purge: purge, Load: load, Groups: groups}, items)
 	if err != nil {
 		die("asession: %v", err)
 	}

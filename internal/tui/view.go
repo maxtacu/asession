@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   / = search   Esc = back/quit   (* = in use right now)"
+	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   ←/→ = fold   / = search   Esc = quit   (* = in use)"
 	restoreHelp = "Space = select   Enter = restore   Esc = cancel"
 )
 
@@ -20,6 +20,7 @@ var (
 	dim        = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#6b6b6b", Dark: "#8a8a8a"})
 	cursorRow  = lipgloss.NewStyle().Bold(true).Background(lipgloss.AdaptiveColor{Light: "#e4ecf7", Dark: "#2a2f3a"})
 	marker     = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	groupRow   = lipgloss.NewStyle().Foreground(accent).Bold(true)
 	orange     = lipgloss.AdaptiveColor{Light: "#b35900", Dark: "#ffaf5f"}
 	warn       = lipgloss.NewStyle().Foreground(orange).Bold(true)
 	frame      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"})
@@ -94,7 +95,29 @@ func (m Model) View() string {
 		previewBox.Height(h).Render(m.preview.View()),
 	)
 	lines = append(lines, body, m.renderFooter(innerW))
-	return frame.Render(strings.Join(lines, "\n"))
+	out := frame.Render(strings.Join(lines, "\n"))
+	if m.mode == grouping {
+		out = overlay(out, m.renderPopup(min(56, m.width-4)), m.width, m.height)
+	}
+	return out
+}
+
+// overlay draws box centred over base, cell by cell (styles included).
+func overlay(base, box string, width, height int) string {
+	lines := strings.Split(base, "\n")
+	boxLines := strings.Split(box, "\n")
+	bw := lipgloss.Width(box)
+	x, y := max((width-bw)/2, 0), max((height-len(boxLines))/2, 0)
+	for i, bl := range boxLines {
+		if y+i >= len(lines) {
+			break
+		}
+		l := lines[y+i]
+		left := ansi.Truncate(l, x, "")
+		left += strings.Repeat(" ", x-ansi.StringWidth(left))
+		lines[y+i] = left + "\x1b[0m" + bl + ansi.TruncateLeft(l, x+bw, "")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderList(width, height int) string {
@@ -111,15 +134,31 @@ func (m Model) renderList(width, height int) string {
 	}
 	var rows []string
 	for i := offset; i < len(m.visible) && i < offset+height; i++ {
-		it := m.items[m.visible[i]]
+		r := m.visible[i]
 		cur, sel := " ", " "
 		if i == m.cursor {
 			cur = marker.Render("▌")
 		}
+		indent := strings.Repeat("  ", r.depth)
+		if r.item < 0 {
+			arrow := "▾"
+			if m.folded[r.group] {
+				arrow = "▸"
+			}
+			name := r.group[len(parentOf(r.group)):]
+			label := ansi.Truncate(fmt.Sprintf("%s%s %s (%d)", indent, arrow, strings.TrimPrefix(name, "/"), r.count), width-3, "…")
+			style := groupRow
+			if i == m.cursor {
+				style = cursorRow.Width(width - 3).Foreground(accent)
+			}
+			rows = append(rows, cur+sel+" "+style.Render(label))
+			continue
+		}
+		it := m.items[r.item]
 		if m.selected[it.Path] {
 			sel = marker.Render("●")
 		}
-		label := ansi.Truncate(it.Label, width-3, "…")
+		label := ansi.Truncate(indent+it.Label, width-3, "…")
 		style := lipgloss.NewStyle()
 		if i == m.cursor {
 			style = cursorRow.Width(width - 3)
@@ -134,7 +173,13 @@ func (m Model) renderList(width, height int) string {
 }
 
 func (m Model) renderFooter(width int) string {
-	count := fmt.Sprintf("%d/%d", len(m.visible), len(m.items))
+	shown := 0
+	for _, r := range m.visible {
+		if r.item >= 0 { // group rows aren't sessions
+			shown++
+		}
+	}
+	count := fmt.Sprintf("%d/%d", shown, len(m.items))
 	if n := len(m.selected); n > 0 {
 		count = fmt.Sprintf("%d selected  %s", n, count)
 	}
@@ -143,6 +188,8 @@ func (m Model) renderFooter(width int) string {
 	switch m.mode {
 	case renaming:
 		msg = "Enter = save   Esc = cancel"
+	case grouping:
+		msg = "↑/↓ = pick   Enter = apply   Esc = cancel"
 	case confirming:
 		style = warn
 	}

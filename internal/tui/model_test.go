@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,16 +81,18 @@ func fixture(t *testing.T, purge bool) (Model, []string) {
 		}
 		paths = append(paths, p)
 	}
+	groups := session.Groups{File: filepath.Join(dir, "groups.json")}
 	load := func() []Item {
+		names, _ := groups.Load()
 		var items []Item
 		for _, p := range paths {
 			if _, err := os.Stat(p); err == nil {
-				items = append(items, Item{Agent: claude, Path: p, Label: claude.Describe(p)})
+				items = append(items, Item{Agent: claude, Path: p, Label: claude.Describe(p), Group: names[session.GroupKey(claude, p)]})
 			}
 		}
 		return items
 	}
-	m := New(Config{Purge: purge, Load: load}, load())
+	m := New(Config{Purge: purge, Load: load, Groups: groups}, load())
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	return next.(Model), paths
 }
@@ -148,6 +151,62 @@ func TestRename(t *testing.T) {
 	}
 }
 
+func TestGroups(t *testing.T) {
+	t.Parallel()
+	m, _ := fixture(t, false)
+	rowsOf := func(m Model) string {
+		var out []string
+		for _, r := range m.visible {
+			if r.item < 0 {
+				out = append(out, fmt.Sprintf("[%s %d]", r.group, r.count))
+			} else {
+				out = append(out, filepath.Base(m.items[r.item].Path))
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	// alpha and gamma into a new group "web" via the popup: they sit together under its row
+	m, _ = press(t, m, " ", "down", "down", " ", "g", "w", "e", "b", "enter")
+	if got := rowsOf(m); got != "[web 2] alpha.jsonl gamma.jsonl beta.jsonl" {
+		t.Fatalf("rows = %s", got)
+	}
+	// beta into a nested group: the popup lists "web", a new name nests under it
+	m, _ = press(t, m, "down", "down", "down", "g", "w", "e", "b", "/", "a", "p", "i", "enter")
+	if got := rowsOf(m); got != "[web 3] [web/api 1] beta.jsonl alpha.jsonl gamma.jsonl" {
+		t.Fatalf("nested rows = %s", got)
+	}
+	// picking an existing group from the list
+	m, _ = press(t, m, "down", "g", "a", "p", "down", "enter")
+	if m.footer != "Grouped 1 session(s) as: web/api" {
+		t.Fatalf("pick existing: %q, rows = %s", m.footer, rowsOf(m))
+	}
+	// fold and unfold with Enter on the header
+	m.cursor = 0
+	m, _ = press(t, m, "enter")
+	if got := rowsOf(m); got != "[web 3]" {
+		t.Fatalf("folded rows = %s", got)
+	}
+	m, _ = press(t, m, "right")
+	if len(m.visible) != 5 {
+		t.Fatalf("unfold: rows = %s", rowsOf(m))
+	}
+	if !strings.HasSuffix(m.renderFooter(80), "3/3") {
+		t.Fatalf("footer counts group rows: %q", m.renderFooter(80))
+	}
+	// r on a header renames the group and its subgroups; a folded subgroup stays folded
+	m.folded["web/api"] = true
+	m, _ = press(t, m, "r", "ctrl+u", "s", "i", "t", "e", "enter")
+	if got := rowsOf(m); got != "[site 3] [site/api 2] gamma.jsonl" {
+		t.Fatalf("renamed rows = %s", got)
+	}
+	m.fold("site/api", false)
+	// remove from group
+	m, _ = press(t, m, "down", "down", "g", "down", "down", "enter") // site, site/api, remove
+	if !strings.HasPrefix(m.footer, "Ungrouped") {
+		t.Fatalf("ungroup: %q, rows = %s", m.footer, rowsOf(m))
+	}
+}
+
 func TestPollPicksUpNewSessions(t *testing.T) {
 	t.Parallel()
 	m, paths := fixture(t, false)
@@ -184,7 +243,7 @@ func TestSearchAndEsc(t *testing.T) {
 	t.Parallel()
 	m, paths := fixture(t, false)
 	m, _ = press(t, m, "/", "w", "e", "b", " ", "g", "a", "m")
-	if len(m.visible) != 1 || m.items[m.visible[0]].Path != paths[2] {
+	if len(m.visible) != 1 || m.items[m.visible[0].item].Path != paths[2] {
 		t.Fatalf("visible = %v", m.visible)
 	}
 	m, quit := press(t, m, "esc")
