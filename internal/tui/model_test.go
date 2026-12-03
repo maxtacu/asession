@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -144,6 +145,38 @@ func TestRename(t *testing.T) {
 	m, _ = press(t, m, "r")
 	if m.rename.Value() != "dark mode" {
 		t.Fatalf("rename not pre-filled: %q", m.rename.Value())
+	}
+}
+
+func TestPollPicksUpNewSessions(t *testing.T) {
+	t.Parallel()
+	m, paths := fixture(t, false)
+	m, _ = press(t, m, "down")
+	fresh := Item{Agent: m.items[0].Agent, Path: filepath.Join(t.TempDir(), "new.jsonl"), Label: "delta new"}
+	next, cmd := m.Update(loadedMsg{items: append([]Item{fresh}, m.items...), poll: true})
+	m = next.(Model)
+	if len(m.visible) != 4 || m.items[0].Path != fresh.Path {
+		t.Fatalf("new session not listed: %v", m.items)
+	}
+	if it, _ := m.current(); it.Path != paths[1] {
+		t.Fatalf("cursor moved to %s", it.Path)
+	}
+	if cmd == nil {
+		t.Fatal("next poll not scheduled")
+	}
+}
+
+func TestStaleLoadDropped(t *testing.T) {
+	t.Parallel()
+	m, _ := fixture(t, false)
+	now := time.Now()
+	next, _ := m.Update(loadedMsg{items: m.items[:1], start: now})
+	next, cmd := next.(Model).Update(loadedMsg{items: m.items, poll: true, start: now.Add(-time.Second)})
+	if got := len(next.(Model).items); got != 1 {
+		t.Fatalf("stale load applied: %d items", got)
+	}
+	if cmd == nil {
+		t.Fatal("polling stopped after a stale load")
 	}
 }
 

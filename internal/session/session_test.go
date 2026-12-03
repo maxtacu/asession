@@ -383,3 +383,29 @@ func TestNewAgentsKeepEverythingInTheirDirs(t *testing.T) {
 		t.Fatal("each NewAgents must build its own agents")
 	}
 }
+
+func TestListCachesDescriptions(t *testing.T) {
+	t.Parallel()
+	as, _ := testAgents(t)
+	claude := as.Lookup("claude")
+	f := write(t, filepath.Join(claude.Root, "-proj-cache", sid+".jsonl"), `{"type":"user","message":{"content":"hi"}}`)
+	if got := List(as, []string{"proj-cache"}); len(got) != 1 || got[0].About != "hi" {
+		t.Fatalf("List = %v", got)
+	}
+	// same mtime and size: the cached description is returned, the file is not reread
+	describeCache.Lock()
+	c := describeCache.m[f]
+	c.about = "cached"
+	describeCache.m[f] = c
+	describeCache.Unlock()
+	if got := List(as, []string{"proj-cache"}); got[0].About != "cached" {
+		t.Fatalf("unchanged file: About = %q", got[0].About)
+	}
+	// a rename appends to the transcript, which invalidates the entry
+	if err := claude.SetName(f, "dark mode"); err != nil {
+		t.Fatal(err)
+	}
+	if got := List(as, []string{"proj-cache"}); got[0].About != "★ dark mode" {
+		t.Fatalf("renamed: About = %q", got[0].About)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -67,13 +68,21 @@ type Model struct {
 	previewPath string
 	previewText string
 	cache       map[string]string
+	loadedAt    time.Time // start of the read behind items
 
 	width, height int
 	result        Result
 }
 
 type previewMsg struct{ path, text string }
-type loadedMsg struct{ items []Item }
+type loadedMsg struct {
+	items []Item
+	poll  bool      // from the periodic refresh: schedule the next one
+	start time.Time // when the read began: an older read than the shown one is stale
+}
+
+// pollEvery is how often the picker rereads the sessions, to pick up new ones.
+const pollEvery = 5 * time.Second
 
 // New builds the picker over items.
 func New(cfg Config, items []Item) Model {
@@ -110,7 +119,7 @@ func Run(cfg Config, items []Item) (Result, error) {
 	return final.(Model).result, nil
 }
 
-func (m Model) Init() tea.Cmd { return m.syncPreview() }
+func (m Model) Init() tea.Cmd { return tea.Batch(m.syncPreview(), m.poll()) }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
@@ -124,10 +133,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setPreview(msg.text)
 		}
 	case loadedMsg:
-		m.items = msg.items
-		m.cache = map[string]string{}
-		m.previewPath = ""
-		m.refilterKeepCursor()
+		if msg.start.Before(m.loadedAt) {
+			// a poll that began before a rename's reload: drop it, keep polling
+			if msg.poll {
+				cmd = m.poll()
+			}
+			break
+		}
+		m.loadedAt = msg.start
+		// keep the previews of rows that didn't change (same label: same
+		// modification time, size and name)
+		old := make(map[string]string, len(m.items))
+		for _, it := range m.items {
+			old[it.Path] = it.Label
+		}
+		cache := map[string]string{}
+		for _, it := range msg.items {
+			if text, ok := m.cache[it.Path]; ok && old[it.Path] == it.Label {
+				cache[it.Path] = text
+			}
+		}
+		m.cache = cache
+		m.replaceItems(msg.items)
+		if it, ok := m.current(); ok && it.Path == m.previewPath {
+			if _, ok := m.cache[it.Path]; !ok {
+				cmd = loadPreview(it) // reread in place, without blanking the pane
+			}
+		}
+		if msg.poll {
+			cmd = tea.Batch(cmd, m.poll())
+		}
 	case tea.KeyMsg:
 		var quit bool
 		m, cmd, quit = m.onKey(msg)
@@ -382,7 +417,20 @@ func (m Model) reload() tea.Cmd {
 	if load == nil {
 		return nil
 	}
-	return func() tea.Msg { return loadedMsg{load()} }
+	return func() tea.Msg { start := time.Now(); return loadedMsg{items: load(), start: start} }
+}
+
+// poll rereads the sessions after pollEvery. The next poll is scheduled only
+// when this one's result arrives, so slow reads never pile up.
+func (m Model) poll() tea.Cmd {
+	load := m.cfg.Load
+	if load == nil {
+		return nil
+	}
+	return tea.Tick(pollEvery, func(time.Time) tea.Msg {
+		start := time.Now()
+		return loadedMsg{items: load(), poll: true, start: start}
+	})
 }
 
 func targets(items []Item) []session.Target {
@@ -404,12 +452,20 @@ func (m *Model) refilter() {
 	m.cursor, m.offset = 0, 0
 }
 
-// refilterKeepCursor recomputes the rows after a reload, keeping the cursor
-// position as far as the new list allows.
-func (m *Model) refilterKeepCursor() {
+// replaceItems swaps in reloaded rows, keeping the cursor on the same
+// session, or at the same position if that session is gone.
+func (m *Model) replaceItems(items []Item) {
+	it, _ := m.current()
 	cur, off := m.cursor, m.offset
+	m.items = items
 	m.visible = filter(m.search.Value(), m.items)
 	m.cursor, m.offset = cur, off
+	for i, v := range m.visible {
+		if m.items[v].Path == it.Path {
+			m.cursor = i
+			break
+		}
+	}
 	m.move(0)
 }
 
@@ -468,6 +524,10 @@ func (m *Model) syncPreview() tea.Cmd {
 		return nil
 	}
 	m.setPreview("")
+	return loadPreview(it)
+}
+
+func loadPreview(it Item) tea.Cmd {
 	return func() tea.Msg { return previewMsg{it.Path, previewText(it)} }
 }
 

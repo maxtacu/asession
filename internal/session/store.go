@@ -101,6 +101,35 @@ func stat(a *Agent, path, project string) (Session, bool) {
 	return Session{Agent: a, Path: path, Project: project, ModTime: st.ModTime(), Size: st.Size()}, true
 }
 
+// describeCache remembers transcript descriptions between List calls, so a
+// repeated List (the picker polls) only rereads files that changed. A Claude or
+// pi rename appends to the transcript, so it changes the file's mtime and size.
+var describeCache = struct {
+	sync.Mutex
+	m map[string]cachedAbout
+}{m: map[string]cachedAbout{}}
+
+type cachedAbout struct {
+	mod   time.Time
+	size  int64
+	about string
+}
+
+// describe is Agent.Describe through describeCache.
+func describe(s *Session) string {
+	describeCache.Lock()
+	c, ok := describeCache.m[s.Path]
+	describeCache.Unlock()
+	if ok && c.mod.Equal(s.ModTime) && c.size == s.Size {
+		return c.about
+	}
+	about := s.Agent.Describe(s.Path)
+	describeCache.Lock()
+	describeCache.m[s.Path] = cachedAbout{s.ModTime, s.Size, about}
+	describeCache.Unlock()
+	return about
+}
+
 // List finds every session of the given agents whose project name contains
 // one of the filters (no filters: all), newest first.
 func List(agents []*Agent, filters []string) []Session {
@@ -129,11 +158,24 @@ func List(agents []*Agent, filters []string) []Session {
 			if names, ok := indexed[s.Agent]; ok {
 				s.About = s.Agent.description(s.Path, "custom", names[s.Agent.SessionID(s.Path)])
 			} else {
-				s.About = s.Agent.Describe(s.Path)
+				// Only here: an indexed agent's rename changes the index, not the transcript.
+				s.About = describe(s)
 			}
 		}(&out[i])
 	}
 	wg.Wait()
+	// Forget transcripts this List didn't see (deleted, moved, or filtered out).
+	seen := make(map[string]bool, len(out))
+	for _, s := range out {
+		seen[s.Path] = true
+	}
+	describeCache.Lock()
+	for path := range describeCache.m {
+		if !seen[path] {
+			delete(describeCache.m, path)
+		}
+	}
+	describeCache.Unlock()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
 	return out
 }
