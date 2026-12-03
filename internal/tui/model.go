@@ -67,6 +67,7 @@ type Model struct {
 
 	save           func(m *Model, text string) tea.Cmd // what Enter does with the rename box
 	pop            popup
+	askTitle       string // the rename popup's title
 	confirmTargets []Item
 	autoSelected   bool // d selected the highlighted row itself; undo that on cancel
 
@@ -98,7 +99,7 @@ func New(cfg Config, items []Item) Model {
 		selected: map[string]bool{},
 		folded:   map[string]bool{},
 		search:   newInput("> "),
-		rename:   newInput("Rename to: "),
+		rename:   newInput("> "),
 		pop:      popup{in: newInput("> ")},
 		preview:  viewport.New(0, 0),
 		cache:    map[string]string{},
@@ -271,7 +272,11 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 			m.fold(g, false)
 		}
 	case " ":
-		m.toggle()
+		if g, ok := m.currentGroup(); ok {
+			m.fold(g, !m.folded[g])
+		} else {
+			m.toggle()
+		}
 	case "/":
 		m.mode = searching
 		m.footer = ""
@@ -287,10 +292,10 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 		m.startDelete()
 	case "r":
 		if g, ok := m.currentGroup(); ok {
-			m.ask(fmt.Sprintf("Rename group %q to (a/b nests it): ", g), g,
+			m.ask(fmt.Sprintf("Rename group %q (a/b nests it)", g), g,
 				func(m *Model, name string) tea.Cmd { return m.renameGroup(g, name) })
 		} else if it, ok := m.current(); ok {
-			m.ask(fmt.Sprintf("Rename %s %s to: ", it.Agent.Name, it.Agent.ShortID(it.Path)),
+			m.ask(fmt.Sprintf("Rename %s session %s", it.Agent.Name, it.Agent.ShortID(it.Path)),
 				it.Agent.CustomName(it.Path), func(m *Model, name string) tea.Cmd { return m.saveName(it, name) })
 		}
 	case "g":
@@ -429,7 +434,7 @@ func (m *Model) startDelete() {
 func (m *Model) ask(prompt, value string, save func(m *Model, text string) tea.Cmd) {
 	m.mode = renaming
 	m.save = save
-	m.rename.Prompt = prompt
+	m.askTitle = prompt
 	m.rename.SetValue(value)
 	m.rename.CursorEnd()
 	m.rename.Focus()

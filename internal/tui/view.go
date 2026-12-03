@@ -30,7 +30,7 @@ var (
 
 // inputShown: the search line is visible while searching (always in the restore picker)
 // and the rename line while renaming.
-func (m Model) inputShown() bool { return m.mode == searching || m.mode == renaming }
+func (m Model) inputShown() bool { return m.mode == searching }
 
 // dims returns the list width, preview width and the height of both panes.
 func (m Model) dims() (listW, previewW, height int) {
@@ -74,9 +74,6 @@ func (m Model) View() string {
 	lines = append(lines, dim.Render(ansi.Truncate(help, innerW, "…")))
 	if m.inputShown() {
 		in := m.search
-		if m.mode == renaming {
-			in = m.rename
-		}
 		in.Width = max(innerW-lipgloss.Width(in.Prompt)-1, 1)
 		lines = append(lines, in.View())
 	}
@@ -96,8 +93,11 @@ func (m Model) View() string {
 	)
 	lines = append(lines, body, m.renderFooter(innerW))
 	out := frame.Render(strings.Join(lines, "\n"))
-	if m.mode == grouping {
+	switch m.mode {
+	case grouping:
 		out = overlay(out, m.renderPopup(min(56, m.width-4)), m.width, m.height)
+	case renaming:
+		out = overlay(out, m.renderAsk(min(56, m.width-4)), m.width, m.height)
 	}
 	return out
 }

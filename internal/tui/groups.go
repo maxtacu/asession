@@ -141,7 +141,10 @@ type popup struct {
 	targets []Item
 }
 
-type option struct{ label, group string }
+type option struct {
+	label, group string
+	existing     bool // a group that exists (not "new" or "remove")
+}
 
 func (m *Model) openPopup(ts []Item) {
 	m.mode = grouping
@@ -160,15 +163,15 @@ func (m Model) popupOptions() []option {
 			exists = true
 		}
 		if strings.Contains(strings.ToLower(g), strings.ToLower(typed)) {
-			out = append(out, option{g, g})
+			out = append(out, option{g, g, true})
 		}
 	}
 	if typed != "" && !exists {
-		out = append([]option{{"+ new group: " + typed, typed}}, out...)
+		out = append([]option{{"+ new group: " + typed, typed, false}}, out...)
 	}
 	for _, t := range m.pop.targets {
 		if t.Group != "" {
-			out = append(out, option{"− remove from group", ""})
+			out = append(out, option{"− remove from group", "", false})
 			break
 		}
 	}
@@ -188,6 +191,18 @@ func (m Model) popupKey(key string, k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case "down", "ctrl+n":
 		m.pop.pick = min(m.pop.pick+1, max(len(opts)-1, 0))
 		return m, nil, false
+	case "tab": // complete to the highlighted group, to type on from there ("/" nests)
+		// the highlighted group, else the first match (the "new" entry comes first)
+		for i := range opts {
+			o := opts[(m.pop.pick+i)%len(opts)]
+			if o.existing {
+				m.pop.in.SetValue(o.group)
+				m.pop.in.CursorEnd()
+				m.pop.pick = 0
+				break
+			}
+		}
+		return m, nil, false
 	case "enter":
 		if m.pop.pick >= len(opts) {
 			return m, nil, false
@@ -202,11 +217,18 @@ func (m Model) popupKey(key string, k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	return m, cmd, false
 }
 
+// renderAsk is the rename popup: a title and the text box.
+func (m Model) renderAsk(width int) string {
+	in := m.rename
+	in.Width = max(width-4, 1)
+	return frame.Width(width).Render(marker.Render(m.askTitle) + "\n" + in.View())
+}
+
 func (m Model) renderPopup(width int) string {
 	opts := m.popupOptions()
 	lines := []string{
 		marker.Render(fmt.Sprintf("Add %d session(s) to group", len(m.pop.targets))),
-		dim.Render("type to filter or name a new one (a/b nests)"),
+		dim.Render("type to filter or add, Tab completes, a/b nests"),
 	}
 	in := m.pop.in
 	in.Width = max(width-4, 1)

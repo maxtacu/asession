@@ -175,6 +175,12 @@ func TestGroups(t *testing.T) {
 	if got := rowsOf(m); got != "[web 3] [web/api 1] beta.jsonl alpha.jsonl gamma.jsonl" {
 		t.Fatalf("nested rows = %s", got)
 	}
+	// Tab completes the highlighted group, then typing nests under it
+	m, _ = press(t, m, "g", "a", "p", "tab")
+	if m.pop.in.Value() != "web/api" {
+		t.Fatalf("tab: %q", m.pop.in.Value())
+	}
+	m, _ = press(t, m, "esc")
 	// picking an existing group from the list
 	m, _ = press(t, m, "down", "g", "a", "p", "down", "enter")
 	if m.footer != "Grouped 1 session(s) as: web/api" {
@@ -186,7 +192,11 @@ func TestGroups(t *testing.T) {
 	if got := rowsOf(m); got != "[web 3]" {
 		t.Fatalf("folded rows = %s", got)
 	}
-	m, _ = press(t, m, "right")
+	m, _ = press(t, m, " ") // Space unfolds too, and folds again
+	if len(m.visible) != 5 || len(m.selected) != 0 {
+		t.Fatalf("space on header: rows = %s, selected = %v", rowsOf(m), m.selected)
+	}
+	m, _ = press(t, m, " ", "right")
 	if len(m.visible) != 5 {
 		t.Fatalf("unfold: rows = %s", rowsOf(m))
 	}
