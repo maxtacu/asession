@@ -31,6 +31,9 @@ type Agent struct {
 	prompt        func(obj map[string]any) any
 	titleMarkers  []string // ... or one of these to be a name record
 	title         func(obj map[string]any) (kind, text string, ok bool)
+	// turn reports whether a transcript record starts (working) or ends a
+	// turn; ok is false for records that say neither.
+	turn func(obj map[string]any) (working, ok bool)
 	// indexedNames reads external custom names, restricted to one ID when supplied.
 	indexedNames func(a *Agent, onlyID string) (map[string]string, error)
 
@@ -123,6 +126,7 @@ func newClaude(dir string) *Agent {
 		},
 		titleMarkers: claudeTitleMarkers,
 		title:        claudeTitleOf,
+		turn:         claudeTurn,
 		sessionID:    stem, // <uuid>.jsonl
 		setName:      appendNameRecords(claudeNameRecords),
 		resume: func(id, _ string) []string {
@@ -155,6 +159,14 @@ func newPi(dir string) *Agent {
 				return "custom", asString(obj["name"]), true
 			}
 			return "", "", false
+		},
+		turn: func(obj map[string]any) (bool, bool) {
+			msg := asMap(obj["message"])
+			if obj["type"] != "message" {
+				return false, false
+			}
+			// a tool result or prompt waits on the model; so does a tool call
+			return msg["role"] != "assistant" || msg["stopReason"] == "toolUse", true
 		},
 		sessionID: piSessionID,
 		setName:   appendNameRecords(piNameRecords),
@@ -191,6 +203,18 @@ func newCodex(dir, bin string) *Agent {
 				return item["content"]
 			}
 			return nil
+		},
+		turn: func(obj map[string]any) (bool, bool) {
+			if obj["type"] != "event_msg" {
+				return false, false
+			}
+			switch asMap(obj["payload"])["type"] {
+			case "task_started":
+				return true, true
+			case "task_complete", "turn_aborted":
+				return false, true
+			}
+			return false, false
 		},
 		indexedNames: codexNames,
 		sessionID:    codexSessionID,
@@ -337,4 +361,25 @@ func asMap(v any) map[string]any {
 func asString(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// claudeTurn: the model is working after a prompt or tool result, and while
+// its message is streaming (no stop_reason yet) or calls a tool.
+func claudeTurn(obj map[string]any) (bool, bool) {
+	if obj["isSidechain"] == true || obj["isMeta"] == true {
+		return false, false // subagents and injected context
+	}
+	msg := asMap(obj["message"])
+	switch obj["type"] {
+	case "assistant":
+		r := msg["stop_reason"]
+		return r == nil || r == "tool_use", true
+	case "user":
+		text := flatten(msg["content"])
+		if strings.HasPrefix(text, "<command-name>") || strings.HasPrefix(text, "<local-command") {
+			return false, false // a slash command: the model may never answer
+		}
+		return !strings.HasPrefix(text, "[Request interrupted"), true
+	}
+	return false, false
 }

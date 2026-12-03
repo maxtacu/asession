@@ -20,7 +20,8 @@ var (
 	dim        = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#6b6b6b", Dark: "#8a8a8a"})
 	cursorRow  = lipgloss.NewStyle().Bold(true).Background(lipgloss.AdaptiveColor{Light: "#e4ecf7", Dark: "#2a2f3a"})
 	marker     = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	warn       = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#b35900", Dark: "#ffaf5f"}).Bold(true)
+	orange     = lipgloss.AdaptiveColor{Light: "#b35900", Dark: "#ffaf5f"}
+	warn       = lipgloss.NewStyle().Foreground(orange).Bold(true)
 	frame      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"})
 	previewBox = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderLeft(true).
 			BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"}).PaddingLeft(1)
@@ -119,9 +120,14 @@ func (m Model) renderList(width, height int) string {
 			sel = marker.Render("●")
 		}
 		label := ansi.Truncate(it.Label, width-3, "…")
+		style := lipgloss.NewStyle()
 		if i == m.cursor {
-			label = cursorRow.Width(width - 3).Render(label)
+			style = cursorRow.Width(width - 3)
 		}
+		if it.Working {
+			style = style.Foreground(orange)
+		}
+		label = style.Render(label)
 		rows = append(rows, cur+sel+" "+label)
 	}
 	return strings.Join(rows, "\n")

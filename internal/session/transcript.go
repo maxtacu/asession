@@ -167,6 +167,34 @@ func (a *Agent) description(path, kind, text string) string {
 	return "(no plain prompt)"
 }
 
+// Working reports whether the agent is mid-turn, going by the last turn
+// record in the transcript's final megabyte.
+func (a *Agent) Working(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	const tail = 1 << 20
+	if st, err := f.Stat(); err == nil && st.Size() > tail {
+		f.Seek(st.Size()-tail, io.SeekStart) // the first line read may be cut; it won't parse
+	}
+	working := false
+	r := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := r.ReadBytes('\n')
+		var obj map[string]any
+		if json.Unmarshal(line, &obj) == nil {
+			if w, ok := a.turn(obj); ok {
+				working = w
+			}
+		}
+		if err != nil {
+			return working
+		}
+	}
+}
+
 // ShortID is the first 8 characters of the session id.
 func (a *Agent) ShortID(path string) string {
 	id := a.SessionID(path)

@@ -140,7 +140,7 @@ func browse(agents []*session.Agent, filters []string, purge bool) {
 		strip := session.CommonDepth(session.Projects(found))
 		items := make([]tui.Item, len(found))
 		for i, s := range found {
-			items[i] = tui.Item{Agent: s.Agent, Path: s.Path, Label: session.Row(s, now, strip)}
+			items[i] = tui.Item{Agent: s.Agent, Path: s.Path, Label: session.Row(s, now, strip), Working: s.Working}
 		}
 		return items
 	}

@@ -384,8 +384,8 @@ func TestNewAgentsKeepEverythingInTheirDirs(t *testing.T) {
 	}
 }
 
+// Not parallel: every List drops the cache entries it didn't see.
 func TestListCachesDescriptions(t *testing.T) {
-	t.Parallel()
 	as, _ := testAgents(t)
 	claude := as.Lookup("claude")
 	f := write(t, filepath.Join(claude.Root, "-proj-cache", sid+".jsonl"), `{"type":"user","message":{"content":"hi"}}`)
@@ -407,5 +407,30 @@ func TestListCachesDescriptions(t *testing.T) {
 	}
 	if got := List(as, []string{"proj-cache"}); got[0].About != "★ dark mode" {
 		t.Fatalf("renamed: About = %q", got[0].About)
+	}
+}
+
+func TestWorking(t *testing.T) {
+	t.Parallel()
+	as, _ := testAgents(t)
+	cases := []struct {
+		agent, name, body string
+		want              bool
+	}{
+		{"claude", "prompt", `{"type":"user","message":{"content":"hi"}}`, true},
+		{"claude", "tool", `{"type":"assistant","message":{"stop_reason":"tool_use"}}`, true},
+		{"claude", "done", `{"type":"assistant","message":{"stop_reason":"end_turn"}}` + "\n" + `{"type":"system","subtype":"turn_duration"}`, false},
+		{"claude", "interrupted", `{"type":"assistant","message":{"stop_reason":null}}` + "\n" + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`, false},
+		{"claude", "slash", `{"type":"assistant","message":{"stop_reason":"end_turn"}}` + "\n" + `{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}`, false},
+		{"pi", "tool", `{"type":"message","message":{"role":"assistant","stopReason":"toolUse"}}`, true},
+		{"pi", "done", `{"type":"message","message":{"role":"assistant","stopReason":"stop"}}` + "\n" + `{"type":"session_info","name":"x"}`, false},
+		{"codex", "started", `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" + `{"type":"event_msg","payload":{"type":"token_count"}}`, true},
+		{"codex", "done", `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_complete"}}`, false},
+	}
+	for _, c := range cases {
+		f := write(t, filepath.Join(t.TempDir(), c.name+".jsonl"), c.body)
+		if got := as.Lookup(c.agent).Working(f); got != c.want {
+			t.Errorf("%s %s: Working = %v", c.agent, c.name, got)
+		}
 	}
 }

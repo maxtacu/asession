@@ -21,6 +21,7 @@ type Session struct {
 	ModTime time.Time
 	Size    int64
 	About   string // see Agent.Describe
+	Working bool   // the agent is mid-turn (checked only within LiveWindow)
 }
 
 // dirs lists the non-hidden subdirectories of dir, sorted by name (missing dir -> none).
@@ -155,6 +156,8 @@ func List(agents []*Agent, filters []string) []Session {
 		sem <- struct{}{}
 		go func(s *Session) {
 			defer func() { <-sem; wg.Done() }()
+			// shortcut: an agent killed mid-turn shows as working until LiveWindow passes
+			s.Working = time.Since(s.ModTime) < LiveWindow && s.Agent.Working(s.Path)
 			if names, ok := indexed[s.Agent]; ok {
 				s.About = s.Agent.description(s.Path, "custom", names[s.Agent.SessionID(s.Path)])
 			} else {

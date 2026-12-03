@@ -19,9 +19,10 @@ import (
 
 // Item is one row of the picker.
 type Item struct {
-	Agent *session.Agent
-	Path  string
-	Label string
+	Agent   *session.Agent
+	Path    string
+	Label   string
+	Working bool // drawn in orange
 }
 
 // Config sets up a picker.
