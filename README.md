@@ -10,7 +10,7 @@ history from a single terminal UI — and start throwaway sessions that leave no
 ![asession picker: sessions from Claude Code, pi and Codex in one list, with a preview of the selected session's prompts](docs/demo/picker.png)
 
 ```bash
-go install github.com/maxtacu/asession/cmd/asession@latest
+brew install maxtacu/tap/asession
 asession
 ```
 
@@ -39,6 +39,15 @@ None of the agents lets you delete a single session.
 - 📦 **Single static binary** — no runtime dependencies, nothing to configure.
 
 ## Install
+
+With [Homebrew](https://brew.sh) (macOS and Linux):
+
+```bash
+brew install maxtacu/tap/asession
+```
+
+Prebuilt binaries for macOS and Linux are also on the
+[Releases](https://github.com/maxtacu/asession/releases) page. With Go:
 
 ```bash
 go install github.com/maxtacu/asession/cmd/asession@latest
@@ -267,6 +276,9 @@ rename, trash/restore, ephemeral cleanup); `internal/tui` is the picker;
 ```bash
 go vet ./... && go test ./...
 ```
+
+Pushing a `v*` tag releases: GoReleaser builds the binaries, publishes a GitHub
+release and updates the cask in [maxtacu/homebrew-tap](https://github.com/maxtacu/homebrew-tap).
 
 Planned refactors, and the rules they must keep, are in
 [`docs/architecture/`](docs/architecture/README.md).
