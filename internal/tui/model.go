@@ -32,12 +32,14 @@ type Config struct {
 	Purge   bool          // d deletes permanently instead of trashing
 	Load    func() []Item // (re)reads the rows after a delete or rename
 	Groups  session.Groups
+	Agents  []*session.Agent // n offers these for a new session; none: n does nothing
 }
 
 // Result is what the user chose when the picker closed.
 type Result struct {
-	Open    *Item  // browse: the session to open (nil if the user quit)
-	Restore []Item // restore: the rows to restore
+	Open    *Item       // browse: the session to open (nil if the user quit)
+	Restore []Item      // restore: the rows to restore
+	New     *NewSession // browse: a new session to start
 }
 
 type mode int
@@ -48,6 +50,7 @@ const (
 	confirming      // waiting for y/n on a delete
 	renaming        // typing into the rename box; save says what it names
 	grouping        // the group popup is open
+	launching       // the new-session popup is open
 )
 
 // Model is the Bubble Tea model. All UI state lives here.
@@ -67,6 +70,7 @@ type Model struct {
 
 	save           func(m *Model, text string) tea.Cmd // what Enter does with the rename box
 	pop            popup
+	launch         launcher
 	askTitle       string // the rename popup's title
 	confirmTargets []Item
 	autoSelected   bool // d selected the highlighted row itself; undo that on cancel
@@ -101,6 +105,7 @@ func New(cfg Config, items []Item) Model {
 		search:   newInput("> "),
 		rename:   newInput("> "),
 		pop:      popup{in: newInput("> ")},
+		launch:   launcher{dir: newInput(""), name: newInput("")},
 		preview:  viewport.New(0, 0),
 		cache:    map[string]string{},
 	}
@@ -136,6 +141,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.layout()
+		m.sizeLauncher()
 	case previewMsg:
 		m.cache[msg.path] = msg.text
 		if msg.path == m.previewPath {
@@ -231,6 +237,9 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case grouping:
 		return m.popupKey(key, k)
 
+	case launching:
+		return m.launchKey(key, k)
+
 	case searching:
 		switch {
 		case key == "esc" && m.cfg.Restore:
@@ -298,6 +307,10 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 			m.ask(fmt.Sprintf("Rename %s session %s", it.Agent.Name, it.Agent.ShortID(it.Path)),
 				it.Agent.CustomName(it.Path), func(m *Model, name string) tea.Cmd { return m.saveName(it, name) })
 		}
+	case "n":
+		if !m.cfg.Restore {
+			m.openLauncher()
+		}
 	case "g":
 		if ts := m.chosen(); len(ts) > 0 && !m.cfg.Restore {
 			m.openPopup(ts)
@@ -308,7 +321,7 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 
 // navigate handles the keys that work the same in every mode except confirming.
 func (m *Model) navigate(key string) bool {
-	if m.mode == confirming || m.mode == renaming || m.mode == grouping {
+	if m.mode == confirming || m.mode == renaming || m.mode == grouping || m.mode == launching {
 		return false
 	}
 	page := max(m.listHeight()-1, 1)

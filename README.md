@@ -31,6 +31,8 @@ None of the agents lets you delete a single session.
   and `asession --restore` brings them back.
 - ✏️ **Rename** — writes the same record the agent's own `/rename` does, so the agent
   sees the new name too.
+- ➕ **Start new sessions** — `n` opens a popup to start Claude Code, pi or Codex in
+  the highlighted session's directory (or any other), optionally named.
 - 👻 **Ephemeral sessions** — `asession claude` works exactly like `claude`, but the
   session is erased the moment you quit. Perfect for quick questions that shouldn't
   clutter your history.
@@ -95,6 +97,9 @@ an ephemeral session instead, so they can't be used as project filters.
 | `Space` / `Tab` | toggle the highlighted session (the highlight stays put) |
 | `d` | delete the selected sessions — or the highlighted one if none are selected — after a `y`/`n` prompt |
 | `r` | rename the highlighted session; the current name is pre-filled, `Enter` saves, `Esc` cancels |
+| `g` | add the selected sessions (or the highlighted one) to a group; type to filter or name a new one, `a/b` nests, `Tab` completes |
+| `←` / `→` | fold / unfold a group (`←` on a session jumps to its group); `Enter` or `Space` on a group toggles it |
+| `n` | start a new session: pick the agent (`←`/`→`), the directory (pre-filled with the highlighted session's) and an optional name; `Tab` / `↑` / `↓` move between fields, `Enter` starts it, `Esc` cancels |
 | `/` | fuzzy search (space-separated terms must all match); `Esc` keeps the filter, a second `Esc` clears it |
 | `Shift-↑` / `Shift-↓` | scroll the preview pane |
 | `Esc` | back out: cancel a prompt, leave search, clear the filter, then quit |
@@ -123,6 +128,10 @@ prompts are what make a session recognisable).
 `Enter` switches to the session's original working directory before launching the
 agent, so it opens in the right project. Deleting happens in place: confirm with `y`,
 the list reloads, and a footer line reports what was moved.
+
+`n` starts a new session in the chosen directory. A name is passed as `--name` to
+Claude Code and pi; for Codex, asession first creates and names the thread through
+`codex app-server`, then opens it with `codex resume`.
 
 A rename writes the same record the agent writes for `/rename` (Claude Code) or `/name`
 (pi), so the agent shows the new name too. For Codex it asks `codex app-server` to
@@ -279,9 +288,6 @@ go vet ./... && go test ./...
 
 Pushing a `v*` tag releases: GoReleaser builds the binaries, publishes a GitHub
 release and updates the cask in [maxtacu/homebrew-tap](https://github.com/maxtacu/homebrew-tap).
-
-Planned refactors, and the rules they must keep, are in
-[`docs/architecture/`](docs/architecture/README.md).
 
 The screenshot above uses fake sessions. To regenerate it after a UI change, install
 [vhs](https://github.com/charmbracelet/vhs) and run:

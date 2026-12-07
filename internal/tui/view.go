@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   ←/→ = fold   / = search   Esc = quit   (* = in use)"
+	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   n = new   ←/→ = fold   / = search   Esc = quit   (* = in use)"
 	restoreHelp = "Space = select   Enter = restore   Esc = cancel"
 )
 
@@ -96,6 +96,8 @@ func (m Model) View() string {
 	switch m.mode {
 	case grouping:
 		out = overlay(out, m.renderPopup(min(56, m.width-4)), m.width, m.height)
+	case launching:
+		out = overlay(out, m.renderLauncher(m.launcherWidth()), m.width, m.height)
 	case renaming:
 		out = overlay(out, m.renderAsk(min(56, m.width-4)), m.width, m.height)
 	}
@@ -190,6 +192,8 @@ func (m Model) renderFooter(width int) string {
 		msg = "Enter = save   Esc = cancel"
 	case grouping:
 		msg = "↑/↓ = pick   Enter = apply   Esc = cancel"
+	case launching:
+		msg = "Tab/↑/↓ = field   ←/→ = agent   Enter = start   Esc = cancel"
 	case confirming:
 		style = warn
 	}

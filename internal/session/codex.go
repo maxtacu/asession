@@ -164,22 +164,10 @@ func codexEphemeral(a *Agent) (cleanup, error) {
 		agent:  "codex",
 		reopen: codexResumeFlags,
 		start: func(args []string) (string, []string, error) {
-			s, err := startCodexServer(a)
+			id, err := codexStartThread(a, cwd, "")
 			if err != nil {
 				return "", nil, err
 			}
-			res, err := s.call("thread/start", map[string]any{"cwd": cwd})
-			s.close()
-			if err != nil {
-				return "", nil, err
-			}
-			var started struct {
-				Thread struct{ ID string } `json:"thread"`
-			}
-			if json.Unmarshal(res, &started) != nil || !uuidRE.MatchString(started.Thread.ID) {
-				return "", nil, fmt.Errorf("codex thread/start returned no thread id: %s", res)
-			}
-			id := started.Thread.ID
 			return id, append([]string{"codex", "resume", id}, args...), nil
 		},
 		sessions: func() (map[string]bool, error) { return here(), nil },
@@ -200,6 +188,45 @@ func codexEphemeral(a *Agent) (cleanup, error) {
 			return failed, errs
 		},
 	}, nil
+}
+
+// codexStartThread creates a thread in cwd, named if name isn't "". A name
+// set before the first prompt survives Codex's own titling.
+func codexStartThread(a *Agent, cwd, name string) (string, error) {
+	s, err := startCodexServer(a)
+	if err != nil {
+		return "", err
+	}
+	defer s.close()
+	res, err := s.call("thread/start", map[string]any{"cwd": cwd})
+	if err != nil {
+		return "", err
+	}
+	var started struct {
+		Thread struct{ ID string } `json:"thread"`
+	}
+	if json.Unmarshal(res, &started) != nil || !uuidRE.MatchString(started.Thread.ID) {
+		return "", fmt.Errorf("codex thread/start returned no thread id: %s", res)
+	}
+	id := started.Thread.ID
+	if name != "" {
+		if _, err := s.call("thread/name/set", map[string]any{"threadId": id, "name": name}); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// codexNew starts a named session: a named thread, resumed in the terminal.
+func codexNew(a *Agent, cwd, name string) ([]string, error) {
+	if name == "" {
+		return []string{"codex"}, nil
+	}
+	id, err := codexStartThread(a, cwd, name)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"codex", "resume", id}, nil
 }
 
 // codexResumeFlags would point `codex resume <id>` at another thread, which

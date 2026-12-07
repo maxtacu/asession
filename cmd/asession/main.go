@@ -40,7 +40,7 @@ ARGS after claude/pi/codex go to the agent unchanged.
 
 In the picker: Enter opens the highlighted session, Space selects, d deletes
 the selection (or the highlighted session) after a y/n prompt, r renames,
-/ searches, Esc goes back or quits.`
+n starts a new session, / searches, Esc goes back or quits.`
 
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -153,12 +153,22 @@ func browse(agents []*session.Agent, filters []string, purge bool) {
 	if len(items) == 0 {
 		die("No sessions found under %s", roots(agents, false))
 	}
-	res, err := tui.Run(tui.Config{Purge: purge, Load: load, Groups: groups}, items)
+	res, err := tui.Run(tui.Config{Purge: purge, Load: load, Groups: groups, Agents: agents}, items)
 	if err != nil {
 		die("asession: %v", err)
 	}
 	if res.Open != nil {
 		openSession(res.Open.Agent, res.Open.Path)
+	}
+	if n := res.New; n != nil {
+		if err := os.Chdir(n.Dir); err != nil {
+			die("cannot start in %s: %v", n.Dir, err)
+		}
+		cmd, err := n.Agent.NewCommand(n.Dir, n.Name)
+		if err != nil {
+			die("cannot start %s: %v", n.Agent.Name, err)
+		}
+		execAgent(cmd)
 	}
 }
 

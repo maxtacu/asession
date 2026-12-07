@@ -37,10 +37,11 @@ type Agent struct {
 	// indexedNames reads external custom names, restricted to one ID when supplied.
 	indexedNames func(a *Agent, onlyID string) (map[string]string, error)
 
-	sessionID func(path string) string                // full session id, parsed from the file name
-	setName   func(a *Agent, path, name string) error // what SetName does
-	resume    func(id, path string) []string          // argv that reopens a session (path may be "")
-	ephemeral func(a *Agent) (cleanup, error)         // its part of an ephemeral run
+	sessionID func(path string) string                           // full session id, parsed from the file name
+	setName   func(a *Agent, path, name string) error            // what SetName does
+	resume    func(id, path string) []string                     // argv that reopens a session (path may be "")
+	newCmd    func(a *Agent, cwd, name string) ([]string, error) // argv that starts a session in cwd, named if name isn't ""
+	ephemeral func(a *Agent) (cleanup, error)                    // its part of an ephemeral run
 	layout    layout
 }
 
@@ -52,6 +53,17 @@ func (a *Agent) ResumeCommand(path string) []string { return a.resume(a.SessionI
 
 // ResumeByID is the argv that reopens a session known only by its id.
 func (a *Agent) ResumeByID(id string) []string { return a.resume(id, "") }
+
+// NewCommand is the argv that starts a new session in cwd, named if name isn't "".
+func (a *Agent) NewCommand(cwd, name string) ([]string, error) { return a.newCmd(a, cwd, name) }
+
+// nameFlag starts a session with the agent's own naming flag.
+func nameFlag(a *Agent, _, name string) ([]string, error) {
+	if name == "" {
+		return []string{a.Name}, nil
+	}
+	return []string{a.Name, "--name", name}, nil
+}
 
 // SetName names the session the way the agent itself does, so the agent
 // shows the new name too.
@@ -129,6 +141,7 @@ func newClaude(dir string) *Agent {
 		turn:         claudeTurn,
 		sessionID:    stem, // <uuid>.jsonl
 		setName:      appendNameRecords(claudeNameRecords),
+		newCmd:       nameFlag,
 		resume: func(id, _ string) []string {
 			return []string{"claude", "--resume", id}
 		},
@@ -170,6 +183,7 @@ func newPi(dir string) *Agent {
 		},
 		sessionID: piSessionID,
 		setName:   appendNameRecords(piNameRecords),
+		newCmd:    nameFlag,
 		resume: func(id, path string) []string {
 			if path == "" {
 				path = id // pi also takes an id
@@ -222,6 +236,7 @@ func newCodex(dir, bin string) *Agent {
 		resume: func(id, _ string) []string {
 			return []string{"codex", "resume", id}
 		},
+		newCmd:    codexNew,
 		ephemeral: codexEphemeral,
 		layout:    codexLayout,
 	}

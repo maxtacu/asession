@@ -301,3 +301,50 @@ func TestFilterRanksAndKeepsOrder(t *testing.T) {
 		t.Fatalf("empty filter = %v", got)
 	}
 }
+
+func TestNewSession(t *testing.T) {
+	t.Parallel()
+	m, paths := fixture(t, false)
+	cwd, _ := filepath.EvalSymlinks(t.TempDir())
+	line := `{"type":"user","cwd":"` + cwd + `","message":{"content":"alpha"}}` + "\n"
+	if err := os.WriteFile(paths[0], []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pi := session.NewAgents(session.Dirs{Pi: t.TempDir()}).Lookup("pi")
+	m.cfg.Agents = []*session.Agent{m.items[0].Agent, pi}
+
+	m, _ = press(t, m, "n")
+	if m.mode != launching || m.launch.dir.Value() != cwd || m.launch.agent != 0 {
+		t.Fatalf("n must open the popup on the highlighted session's dir and agent, got %q", m.launch.dir.Value())
+	}
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight}) // agent field: next agent
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(Model)
+	m, quit := press(t, m, "f", "i", "x", "enter")
+	n := m.result.New
+	if !quit || n == nil || n.Agent != pi || n.Dir != cwd || n.Name != "fix" {
+		t.Fatalf("enter must start the chosen session, got %+v", n)
+	}
+	if cmd, _ := n.Agent.NewCommand(n.Dir, n.Name); strings.Join(cmd, " ") != "pi --name fix" {
+		t.Fatalf("command = %q", cmd)
+	}
+
+	// a symlinked path resolves to the physical one
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(cwd, link); err != nil {
+		t.Fatal(err)
+	}
+	m.launch.dir.SetValue(link)
+	if m, _ = press(t, m, "enter"); m.result.New == nil || m.result.New.Dir != cwd {
+		t.Fatalf("symlink must resolve to %s, got %+v", cwd, m.result.New)
+	}
+
+	m.launch.dir.SetValue(filepath.Join(cwd, "missing"))
+	m.result.New = nil
+	if m, quit = press(t, m, "enter"); quit || m.result.New != nil || m.launch.err == "" {
+		t.Fatal("a missing directory must be refused")
+	}
+}
