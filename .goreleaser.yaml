@@ -17,3 +17,8 @@ homebrew_casks:
     homepage: https://github.com/maxtacu/asession
     description: Pick and resume Claude Code, Codex and pi agent sessions
     license: MIT
+    hooks:
+      post:
+        # binary is unsigned; drop the quarantine flag so Gatekeeper doesn't block it
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/asession"]
