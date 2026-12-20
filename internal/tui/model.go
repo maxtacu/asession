@@ -51,6 +51,7 @@ const (
 	renaming        // typing into the rename box; save says what it names
 	grouping        // the group popup is open
 	launching       // the new-session popup is open
+	reading         // moving through the preview's prompts, opening replies
 )
 
 // Model is the Bubble Tea model. All UI state lives here.
@@ -79,13 +80,24 @@ type Model struct {
 	previewPath string
 	previewText string
 	cache       map[string]string
-	loadedAt    time.Time // start of the read behind items
+	turns       []session.Turn // reading: the highlighted session's conversation
+	turnsErr    error
+	turnsStamp  string       // reading: the file's size and time when turns was read
+	turnAt      int          // reading: the highlighted prompt
+	opened      map[int]bool // reading: prompts whose reply is shown
+	loadedAt    time.Time    // start of the read behind items
 
 	width, height int
 	result        Result
 }
 
 type previewMsg struct{ path, text string }
+type turnsMsg struct {
+	path  string
+	stamp string
+	turns []session.Turn
+	err   error
+}
 type loadedMsg struct {
 	items []Item
 	poll  bool      // from the periodic refresh: schedule the next one
@@ -144,8 +156,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sizeLauncher()
 	case previewMsg:
 		m.cache[msg.path] = msg.text
-		if msg.path == m.previewPath {
+		if msg.path == m.previewPath && m.mode != reading {
 			m.setPreview(msg.text)
+		}
+	case turnsMsg:
+		if msg.path == m.previewPath && m.mode == reading {
+			refresh, y := m.turns != nil, m.preview.YOffset
+			m.turns, m.turnsErr, m.turnsStamp = msg.turns, msg.err, msg.stamp
+			m.turnAt = max(min(m.turnAt, len(m.turns)-1), 0)
+			m.renderTurns()
+			if refresh {
+				m.preview.SetYOffset(y) // a live update must not move what you're reading
+			}
 		}
 	case loadedMsg:
 		if msg.start.Before(m.loadedAt) {
@@ -173,6 +195,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if it, ok := m.current(); ok && it.Path == m.previewPath {
 			if _, ok := m.cache[it.Path]; !ok {
 				cmd = loadPreview(it) // reread in place, without blanking the pane
+			}
+			// labels round size and time, so reading compares the file itself
+			if m.mode == reading && m.turnsStamp != "" && stamp(it.Path) != m.turnsStamp {
+				m.turnsStamp = "" // one reread at a time
+				delete(m.cache, it.Path)
+				cmd = tea.Batch(loadPreview(it), loadTurns(it))
 			}
 		}
 		if msg.poll {
@@ -240,6 +268,10 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case launching:
 		return m.launchKey(key, k)
 
+	case reading:
+		m.readKey(key)
+		return m, nil, false
+
 	case searching:
 		switch {
 		case key == "esc" && m.cfg.Restore:
@@ -279,6 +311,8 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case "right":
 		if g, ok := m.currentGroup(); ok {
 			m.fold(g, false)
+		} else if it, ok := m.current(); ok && !m.cfg.Restore {
+			return m, m.startReading(it), false
 		}
 	case " ":
 		if g, ok := m.currentGroup(); ok {
@@ -321,7 +355,7 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 
 // navigate handles the keys that work the same in every mode except confirming.
 func (m *Model) navigate(key string) bool {
-	if m.mode == confirming || m.mode == renaming || m.mode == grouping || m.mode == launching {
+	if m.mode == confirming || m.mode == renaming || m.mode == grouping || m.mode == launching || m.mode == reading {
 		return false
 	}
 	page := max(m.listHeight()-1, 1)
@@ -619,6 +653,12 @@ func filter(query string, items []Item) []int {
 // syncPreview loads the preview for the highlighted row if it changed.
 func (m *Model) syncPreview() tea.Cmd {
 	it, ok := m.current()
+	if m.mode == reading {
+		if ok && it.Path == m.previewPath {
+			return nil
+		}
+		m.mode = browsing // the session went away under us
+	}
 	if !ok {
 		m.previewPath = ""
 		m.setPreview("")
@@ -668,4 +708,69 @@ func previewText(it Item) string {
 		fmt.Fprintf(&b, "cannot read: %v\n", err)
 	}
 	return b.String()
+}
+
+// startReading moves into the preview, one row per prompt, all collapsed.
+func (m *Model) startReading(it Item) tea.Cmd {
+	m.mode = reading
+	m.footer = ""
+	m.turns, m.turnsErr, m.turnsStamp, m.turnAt, m.opened = nil, nil, "", 0, map[int]bool{}
+	m.previewPath = it.Path
+	m.renderTurns()
+	return loadTurns(it)
+}
+
+func loadTurns(it Item) tea.Cmd {
+	return func() tea.Msg {
+		st := stamp(it.Path) // before reading: a write during the read is caught next time
+		turns, err := it.Agent.Turns(it.Path)
+		return turnsMsg{it.Path, st, turns, err}
+	}
+}
+
+// stamp is the file's size and modification time, "?" if it can't be read.
+func stamp(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "?"
+	}
+	return fmt.Sprint(st.Size(), st.ModTime().UnixNano())
+}
+
+// readKey handles keys while moving through the prompts.
+func (m *Model) readKey(key string) {
+	switch key {
+	case "left", "esc", "q":
+		m.mode = browsing
+		if text, ok := m.cache[m.previewPath]; ok {
+			m.previewText = text // updated while reading
+		}
+		m.setPreview(m.previewText)
+		return
+	case "up", "k", "ctrl+p":
+		m.turnAt = max(m.turnAt-1, 0)
+	case "down", "j", "ctrl+n":
+		m.turnAt = max(min(m.turnAt+1, len(m.turns)-1), 0)
+	case "home":
+		m.turnAt = 0
+	case "end":
+		m.turnAt = max(len(m.turns)-1, 0)
+	case " ", "enter":
+		m.opened[m.turnAt] = !m.opened[m.turnAt]
+	case "shift+up":
+		m.preview.ScrollUp(1)
+		return
+	case "shift+down":
+		m.preview.ScrollDown(1)
+		return
+	case "pgup":
+		m.preview.PageUp()
+		return
+	case "pgdown":
+		m.preview.PageDown()
+		return
+	default:
+		return
+	}
+	m.renderTurns()
 }

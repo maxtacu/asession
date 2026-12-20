@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   n = new   ←/→ = fold   / = search   Esc = quit   (* = in use)"
+	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   n = new   → = replies/unfold   ← = fold   / = search   Esc = quit   (* = in use)"
 	restoreHelp = "Space = select   Enter = restore   Esc = cancel"
 )
 
@@ -50,6 +50,10 @@ func (m Model) listHeight() int { _, _, h := m.dims(); return max(h-1, 1) }
 func (m *Model) layout() {
 	_, pw, h := m.dims()
 	m.preview.Width, m.preview.Height = pw, h
+	if m.mode == reading {
+		m.renderTurns()
+		return
+	}
 	m.preview.SetContent(lipgloss.NewStyle().Width(pw).Render(m.previewText))
 }
 
@@ -192,6 +196,8 @@ func (m Model) renderFooter(width int) string {
 		msg = "Enter = save   Esc = cancel"
 	case grouping:
 		msg = "↑/↓ = pick   Enter = apply   Esc = cancel"
+	case reading:
+		msg = "↑/↓ = prompt   Space = show/hide reply   PgUp/PgDn = scroll   ←/Esc = back"
 	case launching:
 		msg = "Tab/↑/↓ = field   ←/→ = agent   Enter = start   Esc = cancel"
 	case confirming:
@@ -201,4 +207,55 @@ func (m Model) renderFooter(width int) string {
 	msg = ansi.Truncate(msg, room, "…")
 	gap := strings.Repeat(" ", max(width-lipgloss.Width(msg)-lipgloss.Width(count), 1))
 	return style.Render(msg) + gap + dim.Render(count)
+}
+
+// renderTurns fills the preview with the prompts, the opened ones followed by
+// the model's thinking (dimmed) and reply, and scrolls the highlighted prompt
+// into view.
+func (m *Model) renderTurns() {
+	pw := m.preview.Width
+	wrap := lipgloss.NewStyle().Width(pw)
+	switch {
+	case m.turnsErr != nil:
+		m.preview.SetContent(wrap.Render("cannot read: " + m.turnsErr.Error()))
+		return
+	case m.turns == nil:
+		m.preview.SetContent(dim.Render("loading…"))
+		return
+	case len(m.turns) == 0:
+		m.preview.SetContent(dim.Render("no prompts"))
+		return
+	}
+	var blocks []string
+	line, top := 0, 0
+	for i, t := range m.turns {
+		arrow, prompt := "▸ ", t.Prompt
+		if m.opened[i] {
+			arrow = "▾ "
+		} else if r := []rune(prompt); len(r) > 300 {
+			prompt = string(r[:300]) + "…"
+		}
+		head := wrap.Render(arrow + prompt)
+		if i == m.turnAt {
+			head = cursorRow.Width(pw).Render(arrow + prompt)
+			top = line
+		}
+		block := head
+		if m.opened[i] {
+			if t.Thinking != "" {
+				block += "\n\n" + dim.Width(pw).Italic(true).Render(t.Thinking)
+			}
+			reply := wrap.Render(t.Reply)
+			if t.Reply == "" {
+				reply = dim.Render("(no reply)")
+			}
+			block += "\n\n" + reply
+		}
+		blocks = append(blocks, block)
+		line += lipgloss.Height(block) + 1 // the blank line between turns
+	}
+	m.preview.SetContent(strings.Join(blocks, "\n\n"))
+	if top < m.preview.YOffset || top >= m.preview.YOffset+m.preview.Height {
+		m.preview.SetYOffset(top)
+	}
 }

@@ -29,6 +29,8 @@ type Agent struct {
 
 	promptMarkers []string // a line must contain one of these to be a user prompt
 	prompt        func(obj map[string]any) any
+	replyMarkers  []string // ... or one of these to be the model's reply or thinking
+	reply         func(obj map[string]any) (thinking, text string)
 	titleMarkers  []string // ... or one of these to be a name record
 	title         func(obj map[string]any) (kind, text string, ok bool)
 	// turn reports whether a transcript record starts (working) or ends a
@@ -136,6 +138,13 @@ func newClaude(dir string) *Agent {
 			}
 			return nil
 		},
+		replyMarkers: []string{`"type":"assistant"`, `"type": "assistant"`},
+		reply: func(obj map[string]any) (string, string) {
+			if obj["type"] != "assistant" || obj["isSidechain"] == true { // subagents talk among themselves
+				return "", ""
+			}
+			return contentBlocks(asMap(obj["message"])["content"])
+		},
 		titleMarkers: claudeTitleMarkers,
 		title:        claudeTitleOf,
 		turn:         claudeTurn,
@@ -164,6 +173,14 @@ func newPi(dir string) *Agent {
 				return msg["content"]
 			}
 			return nil
+		},
+		replyMarkers: []string{`"role":"assistant"`, `"role": "assistant"`},
+		reply: func(obj map[string]any) (string, string) {
+			msg := asMap(obj["message"])
+			if obj["type"] != "message" || msg["role"] != "assistant" {
+				return "", ""
+			}
+			return contentBlocks(msg["content"])
 		},
 		titleMarkers: []string{`"session_info"`},
 		// /name appends a session_info entry; the latest wins and an empty name clears it
@@ -218,6 +235,8 @@ func newCodex(dir, bin string) *Agent {
 			}
 			return nil
 		},
+		replyMarkers: []string{`"AgentMessage"`, `"Reasoning"`},
+		reply:        codexReply,
 		turn: func(obj map[string]any) (bool, bool) {
 			if obj["type"] != "event_msg" {
 				return false, false
@@ -397,4 +416,37 @@ func claudeTurn(obj map[string]any) (bool, bool) {
 		return !strings.HasPrefix(text, "[Request interrupted"), true
 	}
 	return false, false
+}
+
+// codexReply reads the items Codex's TUI shows: its messages, and the
+// summaries of its reasoning (the reasoning itself is stored encrypted).
+func codexReply(obj map[string]any) (string, string) {
+	p := asMap(obj["payload"])
+	item := asMap(p["item"])
+	if obj["type"] != "event_msg" || p["type"] != "item_completed" {
+		return "", ""
+	}
+	switch item["type"] {
+	case "AgentMessage":
+		var text string
+		blocks, _ := item["content"].([]any)
+		for _, b := range blocks {
+			text = joinPara(text, asString(asMap(b)["text"]))
+		}
+		return "", text
+	case "Reasoning":
+		var thinking string
+		for _, key := range []string{"summary_text", "raw_content"} {
+			parts, _ := item[key].([]any)
+			for _, part := range parts {
+				if s, ok := part.(string); ok {
+					thinking = joinPara(thinking, s)
+				} else {
+					thinking = joinPara(thinking, asString(asMap(part)["text"]))
+				}
+			}
+		}
+		return thinking, ""
+	}
+	return "", ""
 }

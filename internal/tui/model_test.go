@@ -23,6 +23,10 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
 	case "down":
 		return tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -49,7 +53,7 @@ func run(m Model, cmd tea.Cmd) (Model, bool) {
 	switch msg := cmd().(type) {
 	case tea.QuitMsg:
 		quit = true
-	case loadedMsg:
+	case loadedMsg, turnsMsg, previewMsg:
 		next, _ := m.Update(msg)
 		m = next.(Model)
 	case tea.BatchMsg:
@@ -346,5 +350,52 @@ func TestNewSession(t *testing.T) {
 	m.result.New = nil
 	if m, quit = press(t, m, "enter"); quit || m.result.New != nil || m.launch.err == "" {
 		t.Fatal("a missing directory must be refused")
+	}
+}
+
+func TestReadReplies(t *testing.T) {
+	claude := testClaude(t)
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	lines := []string{
+		`{"type":"user","message":{"content":"first question"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"pondering it"},{"type":"text","text":"first answer"}]}}`,
+		`{"type":"user","message":{"content":"second question"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"x"},{"type":"text","text":"second answer"}]}}`,
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := New(Config{}, []Item{{Agent: claude, Path: p, Label: "s"}})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = next.(Model)
+
+	m, _ = press(t, m, "right")
+	view := m.preview.View()
+	if m.mode != reading || !strings.Contains(view, "▸ first question") || strings.Contains(view, "first answer") {
+		t.Fatalf("→ should list the prompts collapsed:\n%s", view)
+	}
+	m, _ = press(t, m, " ")
+	if view = m.preview.View(); !strings.Contains(view, "pondering it") || !strings.Contains(view, "first answer") {
+		t.Fatalf("Space should open the first reply:\n%s", view)
+	}
+	m, _ = press(t, m, "down", " ")
+	view = m.preview.View()
+	if !strings.Contains(view, "second answer") || strings.Count(view, "▾") != 2 {
+		t.Fatalf("the second reply should open too, empty thinking hidden:\n%s", view)
+	}
+	// the session goes on: a reload with a changed label rereads it in place
+	more := append(lines, `{"type":"user","message":{"content":"third question"}}`)
+	if err := os.WriteFile(p, []byte(strings.Join(more, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	next, cmd := m.Update(loadedMsg{items: []Item{{Agent: claude, Path: p, Label: "s"}}, start: time.Now()})
+	m, _ = run(next.(Model), cmd)
+	if view = m.preview.View(); !strings.Contains(view, "third question") || strings.Count(view, "▾") != 2 {
+		t.Fatalf("a new prompt should appear live, opened replies kept:\n%s", view)
+	}
+
+	m, _ = press(t, m, "left")
+	if view = m.preview.View(); m.mode != browsing || strings.Contains(view, "first answer") || !strings.Contains(view, "third question") {
+		t.Fatalf("← should go back to the up-to-date prompt-only preview:\n%s", view)
 	}
 }

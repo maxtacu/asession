@@ -80,15 +80,83 @@ func (a *Agent) UserPrompts(path string, fn func(prompt string) bool) error {
 		if obj == nil {
 			return nil
 		}
-		text := flatten(a.prompt(obj))
-		if text == "" || strings.HasPrefix(text, "<") {
-			return nil
-		}
-		if !fn(collapse(text)) {
+		if text, ok := a.userPrompt(obj); ok && !fn(text) {
 			return errStop
 		}
 		return nil
 	})
+}
+
+// userPrompt is the prompt the user typed in this record, collapsed to one line.
+func (a *Agent) userPrompt(obj map[string]any) (string, bool) {
+	text := flatten(a.prompt(obj))
+	if text == "" || strings.HasPrefix(text, "<") {
+		return "", false
+	}
+	return collapse(text), true
+}
+
+// Turn is one prompt and what the model wrote back before the next one.
+// Tool calls and their results are left out; Thinking is "" when the agent
+// kept none in readable form.
+type Turn struct {
+	Prompt, Thinking, Reply string
+}
+
+// Turns reads the whole conversation as prompts with their replies. Anything
+// the model wrote before the first prompt is dropped.
+func (a *Agent) Turns(path string) ([]Turn, error) {
+	var turns []Turn
+	markers := append(append([]string{}, a.promptMarkers...), a.replyMarkers...)
+	err := eachLine(path, func(line []byte) error {
+		obj := parseIfContains(line, markers)
+		if obj == nil {
+			return nil
+		}
+		if p, ok := a.userPrompt(obj); ok {
+			turns = append(turns, Turn{Prompt: p})
+			return nil
+		}
+		if len(turns) == 0 {
+			return nil
+		}
+		thinking, reply := a.reply(obj)
+		t := &turns[len(turns)-1]
+		t.Thinking = joinPara(t.Thinking, thinking)
+		t.Reply = joinPara(t.Reply, reply)
+		return nil
+	})
+	return turns, err
+}
+
+// joinPara appends s to text as a new paragraph; blank s changes nothing.
+func joinPara(text, s string) string {
+	if s = strings.TrimSpace(s); s == "" {
+		return text
+	}
+	if text == "" {
+		return s
+	}
+	return text + "\n\n" + s
+}
+
+// contentBlocks reads Claude and pi message content: its thinking and text
+// blocks, each kind joined into paragraphs.
+func contentBlocks(content any) (thinking, text string) {
+	if s, ok := content.(string); ok {
+		return "", s
+	}
+	blocks, _ := content.([]any)
+	for _, b := range blocks {
+		m := asMap(b)
+		switch m["type"] {
+		case "thinking":
+			thinking = joinPara(thinking, asString(m["thinking"]))
+		case "text":
+			text = joinPara(text, asString(m["text"]))
+		}
+	}
+	return thinking, text
 }
 
 // SessionName is the session's current name. Kind is "custom" (set by the user) or

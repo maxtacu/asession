@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -443,5 +444,42 @@ func TestGroupsKeepUnreadableFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(g.File); string(data) != "{not json" {
 		t.Fatalf("corrupt file overwritten: %q", data)
+	}
+}
+
+func TestTurns(t *testing.T) {
+	t.Parallel()
+	as, dir := testAgents(t)
+	cases := []struct {
+		agent string
+		lines []string
+	}{
+		{"claude", []string{
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"before any prompt"}]}}`,
+			`{"type":"user","message":{"content":"hi"}}`,
+			`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"}]}}`,
+			`{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}`,
+			`{"type":"user","message":{"content":[{"type":"tool_result","content":"out"}]}}`,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"line one\nline two"}]}}`,
+		}},
+		{"pi", []string{
+			`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}`,
+			`{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"toolCall"}]}}`,
+			`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"line one\nline two"}]}}`,
+		}},
+		{"codex", []string{
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"hi"}]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","summary_text":["hmm"],"raw_content":[]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"line one\nline two"}]}}}`,
+		}},
+	}
+	for _, c := range cases {
+		path := write(t, filepath.Join(dir, c.agent+".jsonl"), c.lines...)
+		turns, err := as.Lookup(c.agent).Turns(path)
+		want := []Turn{{Prompt: "hi", Thinking: "hmm", Reply: "line one\nline two"}}
+		if err != nil || !reflect.DeepEqual(turns, want) {
+			t.Errorf("%s: got %q, %v; want %q", c.agent, turns, err, want)
+		}
 	}
 }

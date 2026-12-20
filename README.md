@@ -102,6 +102,7 @@ an ephemeral session instead, so they can't be used as project filters.
 | `n` | start a new session: pick the agent (`←`/`→`), the directory (pre-filled with the highlighted session's) and an optional name; `Tab` / `↑` / `↓` move between fields, `Enter` starts it, `Esc` cancels |
 | `/` | fuzzy search (space-separated terms must all match); `Esc` keeps the filter, a second `Esc` clears it |
 | `Shift-↑` / `Shift-↓` | scroll the preview pane |
+| `→` on a session | read its replies: `↑`/`↓` move through the prompts, `Space` shows or hides the model's thinking and reply, `←`/`Esc` goes back |
 | `Esc` | back out: cancel a prompt, leave search, clear the filter, then quit |
 
 `--restore` uses a plainer picker: type to filter, select with Space, restore with
@@ -122,8 +123,10 @@ one you are sitting in, so leave it alone. Search for `pi`, `claude` or `codex` 
 narrow to one agent.
 
 The preview pane on the right shows the session's name, if it has one, then replays
-every prompt *you* typed (the agent's replies are left out — they're long, and your
-prompts are what make a session recognisable).
+every prompt *you* typed. Press `→` to move into it and open the model's reply to any
+prompt with `Space`, its thinking shown dimmed above it. Tool calls are left out, and
+thinking appears only where the agent kept it readable (pi does; Claude Code mostly
+and Codex always store it encrypted, Codex with a short summary).
 
 `Enter` switches to the session's original working directory before launching the
 agent, so it opens in the right project. Deleting happens in place: confirm with `y`,
