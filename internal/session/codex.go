@@ -6,7 +6,7 @@ package session
 //     the working directory in the first record instead of a project folder
 //     (older ones are zstd-compressed *.jsonl.zst; those are not listed);
 //   - a SQLite database indexes them, so asession never moves or writes them
-//     itself: trash, restore, delete and rename go through codex;
+//     itself: delete and rename go through codex;
 //   - names live in <home>/session_index.jsonl (the latest entry per id wins)
 //     and in the database, both written by the app server's thread/name/set.
 
@@ -57,38 +57,8 @@ var codexLayout = layout{
 		})
 		return out
 	},
-	remove: func(a *Agent, path string, purge bool, _ string) error {
-		if purge {
-			return codexCmd(a, "delete", "--force", a.SessionID(path))
-		}
-		return codexCmd(a, "archive", a.SessionID(path))
-	},
-	listTrash: func(a *Agent) []Trashed {
-		entries, _ := os.ReadDir(a.Trash)
-		var out []Trashed
-		for _, e := range entries {
-			if !e.Type().IsRegular() || !isCodexTranscript(e.Name()) {
-				continue
-			}
-			p := filepath.Join(a.Trash, e.Name())
-			if s, ok := codexSession(a, p); ok {
-				out = append(out, Trashed{Target{a, p}, s.ModTime.Format("20060102-150405"), s.Project})
-			}
-		}
-		return out
-	},
-	restore: func(a *Agent, path string) (string, error) {
-		if err := codexCmd(a, "unarchive", a.SessionID(path)); err != nil {
-			return "", err
-		}
-		// codex files it back under the day in its name: rollout-YYYY-MM-DDT...
-		name := filepath.Base(path)
-		if day := strings.TrimPrefix(name, "rollout-"); len(day) >= 10 {
-			if t, err := time.Parse("2006-01-02", day[:10]); err == nil {
-				return filepath.Join(a.Root, t.Format("2006"), t.Format("01"), t.Format("02"), name), nil
-			}
-		}
-		return a.Root, nil
+	remove: func(a *Agent, path string) error {
+		return codexCmd(a, "delete", "--force", a.SessionID(path))
 	},
 }
 

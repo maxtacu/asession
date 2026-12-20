@@ -28,18 +28,15 @@ type Item struct {
 
 // Config sets up a picker.
 type Config struct {
-	Restore bool          // restore picker: Enter returns the chosen rows, no delete or rename
-	Purge   bool          // d deletes permanently instead of trashing
-	Load    func() []Item // (re)reads the rows after a delete or rename
-	Groups  session.Groups
-	Agents  []*session.Agent // n offers these for a new session; none: n does nothing
+	Load   func() []Item // (re)reads the rows after a delete or rename
+	Groups session.Groups
+	Agents []*session.Agent // n offers these for a new session; none: n does nothing
 }
 
 // Result is what the user chose when the picker closed.
 type Result struct {
-	Open    *Item       // browse: the session to open (nil if the user quit)
-	Restore []Item      // restore: the rows to restore
-	New     *NewSession // browse: a new session to start
+	Open *Item       // the session to open (nil if the user quit)
+	New  *NewSession // a new session to start
 }
 
 type mode int
@@ -121,10 +118,6 @@ func New(cfg Config, items []Item) Model {
 		preview:  viewport.New(0, 0),
 		cache:    map[string]string{},
 	}
-	if cfg.Restore {
-		m.mode = searching // the restore picker filters as you type
-		m.search.Focus()
-	}
 	m.refilter()
 	return m
 }
@@ -136,7 +129,7 @@ func newInput(prompt string) textinput.Model {
 	return ti
 }
 
-// Run shows the picker until the user opens, restores or quits.
+// Run shows the picker until the user opens a session or quits.
 func Run(cfg Config, items []Item) (Result, error) {
 	final, err := tea.NewProgram(New(cfg, items), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -231,7 +224,16 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case confirming:
 		switch key {
 		case "y":
-			report, err := session.Remove(targets(m.confirmTargets), m.cfg.Purge)
+			report, err := session.Remove(targets(m.confirmTargets))
+			var gone []string // deleted sessions leave their groups
+			for _, it := range m.confirmTargets {
+				if !isFile(it.Path) {
+					gone = append(gone, session.GroupKey(it.Agent, it.Path))
+				}
+			}
+			if gerr := m.cfg.Groups.Set(gone, ""); err == nil {
+				err = gerr
+			}
 			if err != nil {
 				report += "   Error: " + err.Error()
 			}
@@ -274,8 +276,6 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 
 	case searching:
 		switch {
-		case key == "esc" && m.cfg.Restore:
-			return m, nil, true
 		case key == "esc":
 			m.mode = browsing
 			m.search.Blur()
@@ -285,9 +285,6 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 			return m, nil, false
 		case key == "enter":
 			return m.choose()
-		case key == " " && m.cfg.Restore:
-			m.toggle()
-			return m, nil, false
 		}
 		before := m.search.Value()
 		var cmd tea.Cmd
@@ -311,7 +308,7 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 	case "right":
 		if g, ok := m.currentGroup(); ok {
 			m.fold(g, false)
-		} else if it, ok := m.current(); ok && !m.cfg.Restore {
+		} else if it, ok := m.current(); ok {
 			return m, m.startReading(it), false
 		}
 	case " ":
@@ -342,11 +339,9 @@ func (m Model) onKey(k tea.KeyMsg) (Model, tea.Cmd, bool) {
 				it.Agent.CustomName(it.Path), func(m *Model, name string) tea.Cmd { return m.saveName(it, name) })
 		}
 	case "n":
-		if !m.cfg.Restore {
-			m.openLauncher()
-		}
+		m.openLauncher()
 	case "g":
-		if ts := m.chosen(); len(ts) > 0 && !m.cfg.Restore {
+		if ts := m.chosen(); len(ts) > 0 {
 			m.openPopup(ts)
 		}
 	}
@@ -434,12 +429,8 @@ func (m Model) chosen() []Item {
 	return out
 }
 
-// choose is Enter: open the highlighted session, or restore the chosen ones.
+// choose is Enter: open the highlighted session.
 func (m Model) choose() (Model, tea.Cmd, bool) {
-	if m.cfg.Restore {
-		m.result.Restore = m.chosen()
-		return m, nil, len(m.result.Restore) > 0
-	}
 	if it, ok := m.current(); ok {
 		m.result.Open = &it
 		return m, nil, true
@@ -448,9 +439,6 @@ func (m Model) choose() (Model, tea.Cmd, bool) {
 }
 
 func (m *Model) startDelete() {
-	if m.cfg.Restore {
-		return
-	}
 	var ts []Item
 	var size int64
 	for _, it := range m.chosen() {
@@ -470,11 +458,7 @@ func (m *Model) startDelete() {
 	}
 	m.confirmTargets = ts
 	m.mode = confirming
-	verb := "Move to trash"
-	if m.cfg.Purge {
-		verb = "Permanently delete"
-	}
-	m.footer = fmt.Sprintf("%s %d session(s), %.1f MB?   y = yes   n / Esc = no", verb, len(ts), float64(size)/1048576)
+	m.footer = fmt.Sprintf("Permanently delete %d session(s), %.1f MB?   y = yes   n / Esc = no", len(ts), float64(size)/1048576)
 }
 
 // ask opens the rename box with prompt and value; Enter calls save.

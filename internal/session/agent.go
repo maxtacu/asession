@@ -1,4 +1,4 @@
-// Package session finds, describes, renames, trashes and restores the JSONL
+// Package session finds, describes, renames and deletes the JSONL
 // transcripts that Claude Code, pi and Codex keep for every conversation.
 package session
 
@@ -15,13 +15,12 @@ import (
 )
 
 // Agent describes where one coding agent keeps its transcripts, how to read
-// them, and how to rename, resume, trash and restore its sessions.
+// them, and how to rename, resume and delete its sessions.
 type Agent struct {
-	Name  string
-	Dir   string // its config folder; Root and Trash are inside it
-	Root  string // where its sessions live (layout: see layout)
-	Trash string // where trashed (or archived) sessions go
-	Slug  func(cwd string) string
+	Name string
+	Dir  string // its config folder; Root is inside it
+	Root string // where its sessions live (layout: see layout)
+	Slug func(cwd string) string
 
 	// bin is the executable asession runs itself, for an agent managed
 	// through its own CLI (codex); the resume and ephemeral commands use PATH.
@@ -129,7 +128,6 @@ func newClaude(dir string) *Agent {
 		Name:          "claude",
 		Dir:           dir,
 		Root:          filepath.Join(dir, "projects"),
-		Trash:         filepath.Join(dir, "deleted-sessions"),
 		Slug:          ClaudeSlug,
 		promptMarkers: []string{`"type":"user"`, `"type": "user"`},
 		prompt: func(obj map[string]any) any {
@@ -155,7 +153,7 @@ func newClaude(dir string) *Agent {
 			return []string{"claude", "--resume", id}
 		},
 		ephemeral: func(a *Agent) (cleanup, error) { return claudeHome{a}.ephemeral(), nil },
-		layout:    folderLayout,
+		layout:    claudeLayout,
 	}
 }
 
@@ -164,7 +162,6 @@ func newPi(dir string) *Agent {
 		Name:          "pi",
 		Dir:           dir,
 		Root:          filepath.Join(dir, "sessions"),
-		Trash:         filepath.Join(dir, "deleted-sessions"),
 		Slug:          PiSlug,
 		promptMarkers: []string{`"role":"user"`, `"role": "user"`},
 		prompt: func(obj map[string]any) any {
@@ -219,12 +216,11 @@ func newPi(dir string) *Agent {
 
 func newCodex(dir, bin string) *Agent {
 	return &Agent{
-		Name:  "codex",
-		Dir:   dir,
-		Root:  filepath.Join(dir, "sessions"),
-		Trash: filepath.Join(dir, "archived_sessions"),
-		Slug:  ClaudeSlug, // Codex has no project folders; this labels the session's cwd
-		bin:   bin,
+		Name: "codex",
+		Dir:  dir,
+		Root: filepath.Join(dir, "sessions"),
+		Slug: ClaudeSlug, // Codex has no project folders; this labels the session's cwd
+		bin:  bin,
 		// prompts as the TUI shows them; the model-facing user messages also carry injected AGENTS.md text
 		promptMarkers: []string{`"UserMessage"`},
 		prompt: func(obj map[string]any) any {

@@ -67,19 +67,23 @@ func run(m Model, cmd tea.Cmd) (Model, bool) {
 }
 
 // testClaude is a claude agent whose folders are in a temp dir, so nothing
-// a test does (a delete without purge, say) reaches the real ~/.claude.
+// a test does reaches the real ~/.claude.
 func testClaude(t *testing.T) *session.Agent {
 	t.Helper()
 	return session.NewAgents(session.Dirs{Claude: filepath.Join(t.TempDir(), "claude")}).Lookup("claude")
 }
 
-func fixture(t *testing.T, purge bool) (Model, []string) {
+func fixture(t *testing.T) (Model, []string) {
 	t.Helper()
 	dir := t.TempDir()
 	claude := testClaude(t)
 	var paths []string
-	for _, name := range []string{"alpha webapp", "beta homelab", "gamma webapp"} {
-		p := filepath.Join(dir, strings.Fields(name)[0]+".jsonl")
+	if err := os.MkdirAll(filepath.Join(claude.Root, "-proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"alpha webapp", "beta homelab", "gamma webapp"} {
+		// real session ids in Claude's projects folder, so a delete erases them
+		p := filepath.Join(claude.Root, "-proj", fmt.Sprintf("0000000%d-0000-4000-8000-000000000000.jsonl", i))
 		if err := os.WriteFile(p, []byte(`{"type":"user","message":{"content":"`+name+`"}}`+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +100,7 @@ func fixture(t *testing.T, purge bool) (Model, []string) {
 		}
 		return items
 	}
-	m := New(Config{Purge: purge, Load: load, Groups: groups}, load())
+	m := New(Config{Load: load, Groups: groups}, load())
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	return next.(Model), paths
 }
@@ -105,7 +109,7 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func TestDeleteConfirm(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, true)
+	m, paths := fixture(t)
 
 	m, _ = press(t, m, "d", "n")
 	if !exists(paths[0]) || len(m.selected) != 0 || m.mode != browsing {
@@ -124,15 +128,22 @@ func TestDeleteConfirm(t *testing.T) {
 		t.Fatalf("footer = %q", m.footer)
 	}
 
+	claude := m.items[0].Agent
+	if err := m.cfg.Groups.Set([]string{session.GroupKey(claude, paths[1]), "claude:kept"}, "web"); err != nil {
+		t.Fatal(err)
+	}
 	m, _ = press(t, m, " ", "down", " ", "d", "y") // two selected
 	if exists(paths[1]) || exists(paths[2]) || len(m.items) != 0 {
 		t.Fatal("selected sessions not deleted")
+	}
+	if g, _ := m.cfg.Groups.Load(); len(g) != 1 || g["claude:kept"] != "web" {
+		t.Fatalf("deleted sessions must leave their groups, others stay: %v", g)
 	}
 }
 
 func TestRename(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, false)
+	m, paths := fixture(t)
 	m, _ = press(t, m, "down", "r", "d", "a", "r", "k", " ", " ", "m", "o", "d", "e", "enter")
 	claude := testClaude(t)
 	if got := claude.CustomName(paths[1]); got != "dark mode" {
@@ -157,14 +168,15 @@ func TestRename(t *testing.T) {
 
 func TestGroups(t *testing.T) {
 	t.Parallel()
-	m, _ := fixture(t, false)
+	m, paths := fixture(t)
+	name := map[string]string{paths[0]: "alpha.jsonl", paths[1]: "beta.jsonl", paths[2]: "gamma.jsonl"}
 	rowsOf := func(m Model) string {
 		var out []string
 		for _, r := range m.visible {
 			if r.item < 0 {
 				out = append(out, fmt.Sprintf("[%s %d]", r.group, r.count))
 			} else {
-				out = append(out, filepath.Base(m.items[r.item].Path))
+				out = append(out, name[m.items[r.item].Path])
 			}
 		}
 		return strings.Join(out, " ")
@@ -223,7 +235,7 @@ func TestGroups(t *testing.T) {
 
 func TestPollPicksUpNewSessions(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, false)
+	m, paths := fixture(t)
 	m, _ = press(t, m, "down")
 	fresh := Item{Agent: m.items[0].Agent, Path: filepath.Join(t.TempDir(), "new.jsonl"), Label: "delta new"}
 	next, cmd := m.Update(loadedMsg{items: append([]Item{fresh}, m.items...), poll: true})
@@ -241,7 +253,7 @@ func TestPollPicksUpNewSessions(t *testing.T) {
 
 func TestStaleLoadDropped(t *testing.T) {
 	t.Parallel()
-	m, _ := fixture(t, false)
+	m, _ := fixture(t)
 	now := time.Now()
 	next, _ := m.Update(loadedMsg{items: m.items[:1], start: now})
 	next, cmd := next.(Model).Update(loadedMsg{items: m.items, poll: true, start: now.Add(-time.Second)})
@@ -255,7 +267,7 @@ func TestStaleLoadDropped(t *testing.T) {
 
 func TestSearchAndEsc(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, false)
+	m, paths := fixture(t)
 	m, _ = press(t, m, "/", "w", "e", "b", " ", "g", "a", "m")
 	if len(m.visible) != 1 || m.items[m.visible[0].item].Path != paths[2] {
 		t.Fatalf("visible = %v", m.visible)
@@ -276,22 +288,10 @@ func TestSearchAndEsc(t *testing.T) {
 
 func TestOpen(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, false)
+	m, paths := fixture(t)
 	m, quit := press(t, m, "down", "enter")
 	if !quit || m.result.Open == nil || m.result.Open.Path != paths[1] {
 		t.Fatal("enter must open the highlighted session")
-	}
-}
-
-func TestRestorePicker(t *testing.T) {
-	t.Parallel()
-	m, paths := fixture(t, false)
-	m.cfg.Restore = true
-	m.mode = searching
-	m.search.Focus()
-	m, quit := press(t, m, "b", "e", "t", "enter")
-	if !quit || len(m.result.Restore) != 1 || m.result.Restore[0].Path != paths[1] {
-		t.Fatalf("restore = %v", m.result.Restore)
 	}
 }
 
@@ -308,7 +308,7 @@ func TestFilterRanksAndKeepsOrder(t *testing.T) {
 
 func TestNewSession(t *testing.T) {
 	t.Parallel()
-	m, paths := fixture(t, false)
+	m, paths := fixture(t)
 	cwd, _ := filepath.EvalSymlinks(t.TempDir())
 	line := `{"type":"user","cwd":"` + cwd + `","message":{"content":"alpha"}}` + "\n"
 	if err := os.WriteFile(paths[0], []byte(line), 0o644); err != nil {

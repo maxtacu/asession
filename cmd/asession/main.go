@@ -27,8 +27,6 @@ Usage:
   asession --codex        # only Codex sessions (uncompressed ones)
   asession .              # only the current directory's project
   asession myapp          # only projects matching "myapp"
-  asession --purge ...    # d deletes permanently instead of trashing
-  asession --restore      # list/restore previously trashed sessions
 
   asession claude [ARGS]  # ephemeral Claude Code session, erased on exit
   asession pi [ARGS]      # ephemeral pi session (pi --no-session)
@@ -36,10 +34,10 @@ Usage:
 
 ARGS after claude/pi/codex go to the agent unchanged.
 
---claude / --pi / --codex combine with everything else, including --restore.
+--claude / --pi / --codex combine with everything else.
 
 In the picker: Enter opens the highlighted session, Space selects, d deletes
-the selection (or the highlighted session) after a y/n prompt, r renames,
+the selection (or the highlighted session) permanently after a y/n prompt, r renames,
 n starts a new session, / searches, Esc goes back or quits.`
 
 func die(format string, args ...any) {
@@ -63,7 +61,7 @@ func main() {
 		return
 	}
 
-	known := []string{"--purge", "--restore"}
+	var known []string
 	for _, a := range all {
 		known = append(known, "--"+a.Name)
 	}
@@ -88,11 +86,6 @@ func main() {
 		agents = all
 	}
 
-	if slices.Contains(argv, "--restore") {
-		restore(agents)
-		return
-	}
-
 	var filters []string
 	for _, a := range argv {
 		switch {
@@ -106,7 +99,7 @@ func main() {
 			filters = append(filters, a)
 		}
 	}
-	browse(agents, filters, slices.Contains(argv, "--purge"))
+	browse(agents, filters)
 }
 
 // physicalCwd is the working directory with symlinks resolved, as the agents record it.
@@ -121,19 +114,15 @@ func physicalCwd() string {
 	return cwd
 }
 
-func roots(agents []*session.Agent, trash bool) string {
+func roots(agents []*session.Agent) string {
 	var out []string
 	for _, a := range agents {
-		if trash {
-			out = append(out, a.Trash)
-		} else {
-			out = append(out, a.Root)
-		}
+		out = append(out, a.Root)
 	}
 	return strings.Join(out, ", ")
 }
 
-func browse(agents []*session.Agent, filters []string, purge bool) {
+func browse(agents []*session.Agent, filters []string) {
 	groups := session.DefaultGroups()
 	load := func() []tui.Item {
 		found := session.List(agents, filters)
@@ -151,9 +140,9 @@ func browse(agents []*session.Agent, filters []string, purge bool) {
 	}
 	items := load()
 	if len(items) == 0 {
-		die("No sessions found under %s", roots(agents, false))
+		die("No sessions found under %s", roots(agents))
 	}
-	res, err := tui.Run(tui.Config{Purge: purge, Load: load, Groups: groups, Agents: agents}, items)
+	res, err := tui.Run(tui.Config{Load: load, Groups: groups, Agents: agents}, items)
 	if err != nil {
 		die("asession: %v", err)
 	}
@@ -169,33 +158,6 @@ func browse(agents []*session.Agent, filters []string, purge bool) {
 			die("cannot start %s: %v", n.Agent.Name, err)
 		}
 		execAgent(cmd)
-	}
-}
-
-func restore(agents []*session.Agent) {
-	trashed := session.ListTrash(agents)
-	if len(trashed) == 0 {
-		die("Nothing in %s", roots(agents, true))
-	}
-	var projects []string
-	for _, t := range trashed {
-		projects = append(projects, t.Project)
-	}
-	strip := session.CommonDepth(projects)
-	items := make([]tui.Item, len(trashed))
-	for i, t := range trashed {
-		items[i] = tui.Item{Agent: t.Agent, Path: t.Path, Label: session.TrashRow(t, strip)}
-	}
-	res, err := tui.Run(tui.Config{Restore: true}, items)
-	if err != nil {
-		die("asession: %v", err)
-	}
-	for _, it := range res.Restore {
-		dest, err := session.Restore(session.Target{Agent: it.Agent, Path: it.Path})
-		if err != nil {
-			die("cannot restore %s: %v", it.Path, err)
-		}
-		fmt.Println("restored " + dest)
 	}
 }
 

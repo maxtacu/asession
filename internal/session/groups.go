@@ -18,7 +18,7 @@ func DefaultGroups() Groups {
 	return Groups{filepath.Join(configDir("XDG_CONFIG_HOME", ".config"), "asession", "groups.json")}
 }
 
-// GroupKey names a session across moves (trash, restore): agent and session id.
+// GroupKey names a session across moves: agent and session id.
 func GroupKey(a *Agent, path string) string { return a.Name + ":" + a.SessionID(path) }
 
 // Load reads the groups; a missing file is no groups.

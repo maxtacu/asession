@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	browseHelp  = "Enter = open   Space = select   d = delete   r = rename   g = group   n = new   → = replies/unfold   ← = fold   / = search   Esc = quit   (* = in use)"
-	restoreHelp = "Space = select   Enter = restore   Esc = cancel"
+	browseHelp = "Enter = open   Space = select   d = delete   r = rename   g = group   n = new   → = replies/unfold   ← = fold   / = search   Esc = quit   (* = in use)"
 )
 
 var (
@@ -28,7 +27,7 @@ var (
 			BorderForeground(lipgloss.AdaptiveColor{Light: "#bbbbbb", Dark: "#555555"}).PaddingLeft(1)
 )
 
-// inputShown: the search line is visible while searching (always in the restore picker)
+// inputShown: the search line is visible while searching
 // and the rename line while renaming.
 func (m Model) inputShown() bool { return m.mode == searching }
 
@@ -72,9 +71,6 @@ func (m Model) View() string {
 
 	var lines []string
 	help := browseHelp
-	if m.cfg.Restore {
-		help = restoreHelp
-	}
 	lines = append(lines, dim.Render(ansi.Truncate(help, innerW, "…")))
 	if m.inputShown() {
 		in := m.search
@@ -85,11 +81,7 @@ func (m Model) View() string {
 	m.preview.Width, m.preview.Height = previewW, h
 	list := m.renderList(listW, m.listHeight())
 	if h > 1 {
-		header := session.RowHeader
-		if m.cfg.Restore {
-			header = session.TrashRowHeader
-		}
-		list = dim.Render(ansi.Truncate("   "+header, listW, "…")) + "\n" + list
+		list = dim.Render(ansi.Truncate("   "+session.RowHeader, listW, "…")) + "\n" + list
 	}
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Width(listW).Height(h).Render(list),

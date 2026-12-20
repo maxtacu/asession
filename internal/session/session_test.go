@@ -202,7 +202,7 @@ func TestProjectLabels(t *testing.T) {
 	}
 }
 
-func TestListTrashRestore(t *testing.T) {
+func TestListAndRemove(t *testing.T) {
 	t.Parallel()
 	as, dir := testAgents(t)
 	claude, pi := as.Lookup("claude"), as.Lookup("pi")
@@ -220,60 +220,19 @@ func TestListTrashRestore(t *testing.T) {
 		t.Fatalf("filtered List = %v", got)
 	}
 
-	report, err := Remove([]Target{{claude, a}, {pi, b}}, false)
-	if err != nil || !strings.HasPrefix(report, "Moved 2 session(s) to trash.") {
+	extra := write(t, filepath.Join(claude.Dir, "file-history", sid, "x"), "x")
+	sub := write(t, filepath.Join(claude.Root, "-proj-a", sid, "subagents", "y.jsonl"), "y")
+	report, err := Remove([]Target{{claude, a}, {pi, b}})
+	if err != nil || report != "Deleted 2 session(s)." {
 		t.Fatalf("Remove = %q, %v", report, err)
 	}
+	for _, p := range []string{a, b, extra, sub} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s not deleted: %v", p, err)
+		}
+	}
 	if len(List(as, nil)) != 0 {
-		t.Fatal("trashed sessions still listed")
-	}
-	trashed := ListTrash(as)
-	if len(trashed) != 2 {
-		t.Fatalf("ListTrash = %v", trashed)
-	}
-	for _, tr := range trashed {
-		if _, err := Restore(tr.Target); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, p := range []string{a, b} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("not restored: %v", err)
-		}
-	}
-
-	if _, err := Remove([]Target{{claude, a}}, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(a); !os.IsNotExist(err) || len(ListTrash([]*Agent{claude})) != 0 {
-		t.Fatal("purge must delete without a trash copy")
-	}
-}
-
-func TestFolderMovePreservesOccupiedDestination(t *testing.T) {
-	t.Parallel()
-	claude, pi, _ := testClaudePi(t)
-	for _, a := range []*Agent{claude, pi} {
-		t.Run(a.Name, func(t *testing.T) {
-			const batch = "20260101-000000"
-			live := write(t, filepath.Join(a.Root, "project", "session.jsonl"), "live")
-			trash := write(t, filepath.Join(a.Trash, batch, "project", "session.jsonl"), "archived")
-			checkBoth := func(err error) {
-				t.Helper()
-				if !os.IsExist(err) {
-					t.Fatalf("expected destination collision, got %v", err)
-				}
-				for path, want := range map[string]string{live: "live", trash: "archived"} {
-					got, err := os.ReadFile(path)
-					if err != nil || string(got) != want {
-						t.Fatalf("read %s = %q, %v; want %q", path, got, err, want)
-					}
-				}
-			}
-			checkBoth(a.layout.remove(a, live, false, batch))
-			_, err := Restore(Target{a, trash})
-			checkBoth(err)
-		})
+		t.Fatal("deleted sessions still listed")
 	}
 }
 
@@ -304,18 +263,9 @@ func TestRowsKeepTheirFormat(t *testing.T) {
 		" Nov 15 11:06   1234.6MB  pi      homelab                 01a1fb4d  ★ dark mode 日本語",
 		" Nov 18 11:04      0.0MB  claude  a-very-long-project-na  a55a7ccb  (no plain prompt)",
 	}
-	trash := []string{
-		"20261125-101500    claude webapp                   d1d696b2",
-		"20261125-101500    pi     homelab                  01a1fb4d",
-		"20261125-101500    claude a-very-long-project-name a55a7ccb",
-	}
 	for i, s := range ss {
 		if got := Row(s, now, strip); got != rows[i] {
 			t.Errorf("Row:\n got %q\nwant %q", got, rows[i])
-		}
-		tr := Trashed{Target{s.Agent, s.Path}, "20261125-101500", s.Project}
-		if got := TrashRow(tr, strip); got != trash[i] {
-			t.Errorf("TrashRow:\n got %q\nwant %q", got, trash[i])
 		}
 	}
 }
@@ -327,8 +277,7 @@ func TestProjectColumnAlignsWithIDHeader(t *testing.T) {
 	for _, project := range []string{"日本語", strings.Repeat("界", 20), strings.Repeat("x", 32)} {
 		s := Session{Agent: a, Project: project, Path: "deadbeef.jsonl", ModTime: now}
 		for header, row := range map[string]string{
-			RowHeader:      Row(s, now, 0),
-			TrashRowHeader: TrashRow(Trashed{Target{a, s.Path}, "20261125-101500", project}, 0),
+			RowHeader: Row(s, now, 0),
 		} {
 			beforeID, _, found := strings.Cut(row, "deadbeef")
 			if !found || ansi.StringWidth(beforeID) != strings.Index(header, "ID") {
@@ -365,16 +314,16 @@ func TestDefaultDirs(t *testing.T) {
 func TestNewAgentsKeepEverythingInTheirDirs(t *testing.T) {
 	t.Parallel()
 	as := NewAgents(Dirs{Claude: "/c", Pi: "/p", Codex: "/x"})
-	want := map[string][3]string{
-		"claude": {"/c", "/c/projects", "/c/deleted-sessions"},
-		"pi":     {"/p", "/p/sessions", "/p/deleted-sessions"},
-		"codex":  {"/x", "/x/sessions", "/x/archived_sessions"},
+	want := map[string][2]string{
+		"claude": {"/c", "/c/projects"},
+		"pi":     {"/p", "/p/sessions"},
+		"codex":  {"/x", "/x/sessions"},
 	}
 	var names []string
 	for _, a := range as {
 		names = append(names, a.Name)
-		if got := [3]string{a.Dir, a.Root, a.Trash}; got != want[a.Name] {
-			t.Errorf("%s: dir, root, trash = %q, want %q", a.Name, got, want[a.Name])
+		if got := [2]string{a.Dir, a.Root}; got != want[a.Name] {
+			t.Errorf("%s: dir, root = %q, want %q", a.Name, got, want[a.Name])
 		}
 	}
 	if strings.Join(names, " ") != "claude pi codex" || as.Lookup("pi") != as[1] || as.Lookup("nope") != nil {

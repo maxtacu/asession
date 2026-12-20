@@ -27,8 +27,7 @@ None of the agents lets you delete a single session.
   opening prompt, plus a preview of every prompt you typed.
 - 🚀 **Jump back in** — `Enter` reopens the session in the right agent, in the right
   project directory.
-- 🧹 **Clean up safely** — delete one session or fifty; they go to a trash folder,
-  and `asession --restore` brings them back.
+- 🧹 **Clean up** — delete one session or fifty, permanently, after a `y`/`n` prompt.
 - ✏️ **Rename** — writes the same record the agent's own `/rename` does, so the agent
   sees the new name too.
 - ➕ **Start new sessions** — `n` opens a popup to start Claude Code, pi or Codex in
@@ -76,8 +75,6 @@ asession .                # only the current directory's project
 asession myapp            # only projects whose folder name matches "myapp"
 asession --claude         # only Claude Code sessions (also --pi, --codex)
 asession --pi .           # filters combine
-asession --restore        # bring trashed sessions back
-asession --purge          # make d delete outright instead of trashing
 
 asession claude [ARGS]    # ephemeral Claude Code session
 asession pi [ARGS]        # ephemeral pi session
@@ -85,7 +82,7 @@ asession codex [ARGS]     # ephemeral Codex session
 ```
 
 `--claude`, `--pi` and `--codex` (with dashes) filter the picker and work with every
-other option, `--restore` included. `claude`, `pi` and `codex` (without dashes) launch
+other option. `claude`, `pi` and `codex` (without dashes) launch
 an ephemeral session instead, so they can't be used as project filters.
 
 ### Keys
@@ -95,7 +92,7 @@ an ephemeral session instead, so they can't be used as project filters.
 | `↑` / `↓` | move the highlight |
 | `Enter` | open the highlighted session in its agent (`claude --resume` / `pi --session` / `codex resume`) |
 | `Space` / `Tab` | toggle the highlighted session (the highlight stays put) |
-| `d` | delete the selected sessions — or the highlighted one if none are selected — after a `y`/`n` prompt |
+| `d` | permanently delete the selected sessions — or the highlighted one if none are selected — after a `y`/`n` prompt |
 | `r` | rename the highlighted session; the current name is pre-filled, `Enter` saves, `Esc` cancels |
 | `g` | add the selected sessions (or the highlighted one) to a group; type to filter or name a new one, `a/b` nests, `Tab` completes |
 | `←` / `→` | fold / unfold a group (`←` on a session jumps to its group); `Enter` or `Space` on a group toggles it |
@@ -104,9 +101,6 @@ an ephemeral session instead, so they can't be used as project filters.
 | `Shift-↑` / `Shift-↓` | scroll the preview pane |
 | `→` on a session | read its replies: `↑`/`↓` move through the prompts, `Space` shows or hides the model's thinking and reply, `←`/`Esc` goes back |
 | `Esc` | back out: cancel a prompt, leave search, clear the filter, then quit |
-
-`--restore` uses a plainer picker: type to filter, select with Space, restore with
-Enter (the highlighted session if none are selected), `Esc` cancels.
 
 ## The picker
 
@@ -159,7 +153,7 @@ a normal one; `asession` prints the `claude --resume <id>` to get back to it.
 - **Claude Code** only offers non-persistence for `--print` runs, so `asession`
   does it from outside: it starts `claude --session-id <new id>`, follows the id
   Claude records for its process (so a `/clear` mid-session is covered too), and when
-  Claude exits it deletes, permanently and without a trash copy:
+  Claude exits it deletes, permanently:
   - the transcript and its folder under `~/.claude/projects/`
   - `~/.claude/file-history/<id>`, `~/.claude/session-env/<id>`, `~/.claude/todos/<id>*`
   - that session's lines in `~/.claude/history.jsonl` (prompt recall)
@@ -195,17 +189,14 @@ a normal one; `asession` prints the `claude --resume <id>` to get back to it.
 
 ## Safety
 
-- **Nothing is touched until you answer `y`.** Deleted sessions are **moved**, not
-  erased, to the agent's own trash folder —
-  `~/.claude/deleted-sessions/<timestamp>/<project>/` or
-  `~/.pi/agent/deleted-sessions/<timestamp>/<project>/`. Codex sessions are
-  archived with `codex archive` (`~/.codex/archived_sessions/`, restored with
-  `codex unarchive`; `--purge` runs `codex delete --force`). They disappear from the
-  resume list straight away and `asession --restore` puts them back.
-  Pass `--purge` when you want them gone permanently.
+- **Nothing is touched until you answer `y`.** Deletes are permanent: there is no
+  trash and no undo. A Claude session is erased the way an ephemeral run is (transcript,
+  `file-history`, `session-env`, `todos` and its prompt-history lines); a pi transcript
+  is removed; a Codex session goes through `codex delete --force`. A deleted session
+  also leaves its group.
 - **Only `*.jsonl` transcripts are ever listed or touched.** Claude Code's `memory/`
   folders (`MEMORY.md` and friends) and pi's `*.journal` files are never selected and
-  never moved.
+  never deleted.
 - **Nothing is written outside `~/.claude` (or `$CLAUDE_CONFIG_DIR`) and `~/.pi`.**
   asession never writes to `~/.codex` (or `$CODEX_HOME`) itself: every change there
   goes through the `codex` CLI, which keeps its database in step.
@@ -273,8 +264,6 @@ A missing directory is skipped, so `asession` works with only one agent installe
   `claude` creates and that you `/resume` inside the ephemeral one within 200 ms is
   taken for this run's and erased, and a prompt-history line another `claude` is
   appending at the very moment of the rewrite can be lost.
-- `--restore` returns a transcript to the agent and project folder it came from. If
-  that project directory is gone, it is recreated.
 - Claude Code's own `cleanupPeriodDays` setting in `~/.claude/settings.json` expires
   old transcripts automatically. Use that if you want a blanket age rule; use
   `asession` when you want to choose.
@@ -282,7 +271,7 @@ A missing directory is skipped, so `asession` works with only one agent installe
 ## Contributing
 
 `internal/session` holds everything that doesn't draw the screen (discovery, names,
-rename, trash/restore, ephemeral cleanup); `internal/tui` is the picker;
+rename, delete, ephemeral cleanup); `internal/tui` is the picker;
 `cmd/asession` is the command line.
 
 ```bash

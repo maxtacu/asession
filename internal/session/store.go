@@ -49,16 +49,13 @@ func transcripts(dir string) []string {
 	return out
 }
 
-// layout is how an agent stores, trashes and restores its sessions.
+// layout is how an agent stores and deletes its sessions.
 type layout struct {
-	list      func(a *Agent) []Session // About is left for List to fill in
-	remove    func(a *Agent, path string, purge bool, stamp string) error
-	listTrash func(a *Agent) []Trashed
-	restore   func(a *Agent, path string) (dest string, err error)
+	list   func(a *Agent) []Session // About is left for List to fill in
+	remove func(a *Agent, path string) error
 }
 
-// folderLayout is <root>/<project>/<session>.jsonl, trashed by moving the file
-// to <trash>/<stamp>/<project>/ (claude, pi).
+// folderLayout is <root>/<project>/<session>.jsonl (claude, pi).
 var folderLayout = layout{
 	list: func(a *Agent) []Session {
 		var out []Session
@@ -71,28 +68,7 @@ var folderLayout = layout{
 		}
 		return out
 	},
-	remove: func(a *Agent, path string, purge bool, stamp string) error {
-		if purge {
-			return os.Remove(path)
-		}
-		return move(path, filepath.Join(a.Trash, stamp, filepath.Base(filepath.Dir(path)), filepath.Base(path)))
-	},
-	listTrash: func(a *Agent) []Trashed {
-		var out []Trashed
-		for _, batch := range dirs(a.Trash) {
-			_ = filepath.WalkDir(batch, func(p string, d os.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
-					out = append(out, Trashed{Target{a, p}, filepath.Base(batch), filepath.Base(filepath.Dir(p))})
-				}
-				return nil
-			})
-		}
-		return out
-	},
-	restore: func(a *Agent, path string) (string, error) {
-		dest := filepath.Join(a.Root, filepath.Base(filepath.Dir(path)), filepath.Base(path))
-		return dest, move(path, dest)
-	},
+	remove: func(_ *Agent, path string) error { return os.Remove(path) },
 }
 
 func stat(a *Agent, path, project string) (Session, bool) {
@@ -273,72 +249,18 @@ func fit(s string, n int) string {
 	return s + strings.Repeat(" ", n-ansi.StringWidth(s))
 }
 
-// Target is a transcript to delete or restore.
+// Target is a transcript to delete.
 type Target struct {
 	Agent *Agent
 	Path  string
 }
 
-// Remove moves the sessions to their agent's trash (or deletes them if
-// purge) and returns a one-line report.
-func Remove(targets []Target, purge bool) (string, error) {
-	report := func(n int) string {
-		if purge {
-			return fmt.Sprintf("Deleted %d session(s) permanently.", n)
-		}
-		if n < len(targets) {
-			return fmt.Sprintf("Moved %d session(s) to trash.", n)
-		}
-		return fmt.Sprintf("Moved %d session(s) to trash.   Undo with: asession --restore", n)
-	}
-	stamp := time.Now().Format("20060102-150405")
+// Remove deletes the sessions permanently and returns a one-line report.
+func Remove(targets []Target) (string, error) {
 	for i, t := range targets {
-		if err := t.Agent.layout.remove(t.Agent, t.Path, purge, stamp); err != nil {
-			return report(i), err
+		if err := t.Agent.layout.remove(t.Agent, t.Path); err != nil {
+			return fmt.Sprintf("Deleted %d session(s).", i), err
 		}
 	}
-	return report(len(targets)), nil
-}
-
-func move(src, dest string) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	if err := renameExclusive(src, dest); err != nil {
-		return &os.LinkError{Op: "move", Old: src, New: dest, Err: err}
-	}
-	return nil
-}
-
-// Trashed is a session in an agent's trash.
-type Trashed struct {
-	Target
-	Batch   string // when it was trashed: the timestamp folder (claude, pi) or archive time (codex)
-	Project string
-}
-
-// ListTrash finds trashed sessions, newest batch first.
-func ListTrash(agents []*Agent) []Trashed {
-	var out []Trashed
-	for _, a := range agents {
-		out = append(out, a.layout.listTrash(a)...)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Batch > out[j].Batch })
-	return out
-}
-
-const trashRowFormat = "%-18s %-6s %s %s"
-
-var TrashRowHeader = fmt.Sprintf(trashRowFormat, "Timestamp", "Agent", fit("Project", 24), "ID")
-
-// TrashRow is a trashed session's line in the restore picker.
-func TrashRow(t Trashed, strip int) string {
-	return fmt.Sprintf(trashRowFormat, t.Batch, t.Agent.Name,
-		fit(ShortProject(t.Project, strip), 24), t.Agent.ShortID(t.Path))
-}
-
-// Restore puts a trashed session back where its agent finds it and returns
-// where it went.
-func Restore(t Target) (string, error) {
-	return t.Agent.layout.restore(t.Agent, t.Path)
+	return fmt.Sprintf("Deleted %d session(s).", len(targets)), nil
 }

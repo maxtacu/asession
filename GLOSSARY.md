@@ -1,6 +1,6 @@
 # asession
 
-Browses, reopens, renames, trashes and restores the sessions that coding
+Browses, reopens, renames and deletes the sessions that coding
 agents keep on disk, and runs sessions that leave nothing behind.
 
 ## Language
@@ -17,12 +17,8 @@ _Avoid_: conversation, chat, thread (except when quoting Codex)
 The title a person gave a **Session** in its **Agent** or in asession. Codex also gives every **Session** a **Name** by itself, so for Codex a **Name** says nothing about intent.
 _Avoid_: title, label
 
-**Trash**:
-The place a deleted **Session** goes so it can be restored.
-_Avoid_: archive (except when quoting Codex), bin
-
 **Ephemeral run**:
-Running an **Agent** so that every **Session** it creates is erased when the **Agent** exits, with no **Trash** copy.
+Running an **Agent** so that every **Session** it creates is erased when the **Agent** exits.
 _Avoid_: temporary session, incognito
 
 **Native no-save**:

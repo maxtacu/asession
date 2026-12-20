@@ -165,7 +165,16 @@ func (h claudeHome) customName(sid string) (string, error) {
 	return "", nil
 }
 
-// erase removes every trace Claude Code keeps per session id. No trash, no
+// claudeLayout is folderLayout, but a delete erases every trace of the session.
+var claudeLayout = layout{
+	list: folderLayout.list,
+	remove: func(a *Agent, path string) error {
+		_, errs := claudeHome{a}.erase([]string{a.SessionID(path)})
+		return errors.Join(errs...)
+	},
+}
+
+// erase removes every trace Claude Code keeps per session id. No
 // undo. It returns the ids it could not fully remove, and why.
 func (h claudeHome) erase(ids []string) (map[string]bool, []error) {
 	if len(ids) == 0 {

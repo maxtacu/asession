@@ -165,28 +165,14 @@ func TestCodexGoesThroughCodex(t *testing.T) {
 	t.Parallel()
 	codex, _, log := testCodex(t)
 	f := rollout(t, filepath.Join(codex.Root, "2026", "11", "26"), sid, "/w")
-	if _, err := Remove([]Target{{codex, f}}, false); err != nil {
+	if _, err := Remove([]Target{{codex, f}}); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := Remove([]Target{{codex, f}}, true); err != nil {
-		t.Fatal(err)
-	}
-	a := rollout(t, codex.Trash, sid, "/w")
-	tr := ListTrash([]*Agent{codex})
-	if len(tr) != 1 || tr[0].Path != a || tr[0].Project != "-w" {
-		t.Fatalf("ListTrash = %+v", tr)
-	}
-	dest, err := Restore(tr[0].Target)
-	if err != nil || dest != filepath.Join(codex.Root, "2026", "11", "26", filepath.Base(a)) {
-		t.Fatalf("Restore = %q, %v", dest, err)
 	}
 	if err := codex.SetName(f, "new <name>"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"archive " + sid,
 		"delete --force " + sid,
-		"unarchive " + sid,
 		"app-server",
 		"rpc initialize map[clientInfo:map[name:asession version:1]]",
 		"rpc thread/resume map[threadId:" + sid + "]",
@@ -197,8 +183,8 @@ func TestCodexGoesThroughCodex(t *testing.T) {
 	}
 
 	m := rollout(t, codex.Root, missingID, "/w")
-	if _, err := Remove([]Target{{codex, m}}, false); err == nil || !strings.Contains(err.Error(), "No session found") {
-		t.Fatalf("archive of an unknown session: %v", err)
+	if _, err := Remove([]Target{{codex, m}}); err == nil || !strings.Contains(err.Error(), "No session found") {
+		t.Fatalf("delete of an unknown session: %v", err)
 	}
 	if err := codex.SetName(m, "x"); err == nil || !strings.Contains(err.Error(), "no rollout found") {
 		t.Fatalf("rename of an unknown session: %v", err)
